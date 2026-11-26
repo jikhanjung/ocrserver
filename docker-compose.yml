@@ -93,7 +93,7 @@ services:
       start_period: 180s
     restart: unless-stopped
 
-  # GPU 1 — LLM 모드 (mode-llm.sh로 활성화)
+  # GPU 1 (기본) — LLM 모드 (mode-llm.sh로 활성화). LLM_GPU=0 이면 GPU 0
   llm:
     profiles: [llm]
     image: honestjung/vllm-openai:0.20.2-p1
@@ -115,7 +115,7 @@ services:
         reservations:
           devices:
             - driver: nvidia
-              device_ids: ['1']
+              device_ids: ['${LLM_GPU:-1}']  # .env LLM_GPU=0 → GPU 0 (chandra-a 대신, mode-llm.sh --allow-no-ocr)
               capabilities: [gpu]
     healthcheck:
       test: ["CMD", "curl", "-f", "http://localhost:8000/health"]
