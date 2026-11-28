@@ -20,7 +20,7 @@ if [ "$LLM_GPU" = 0 ]; then
     if [ "$ALLOW_NO_OCR" != 1 ]; then
         echo "[mode] 거절: LLM_GPU=0 — LLM 이 GPU 0 을 쓰면 chandra-a 를 내려야 해서 OCR 이 0 이 된다."
         echo "[mode]       ./mode-llm.sh --allow-no-ocr 로만 진행한다. 지금 모드를 유지한다."
-        recreate_wrapper
+        finish_mode_switch
         exit 1
     fi
     echo "[mode] --allow-no-ocr + LLM_GPU=0: chandra-a 중지 (GPU 0 을 LLM 에 준다)"
@@ -32,14 +32,14 @@ elif ! is_running chandra-a; then
         echo "[mode] 거절: chandra-a 가 꺼져 있고 GPU 0 을 다른 작업이 쓰는 중 ($(gpu0_used_mib) MiB)."
         echo "[mode]       LLM 으로 바꾸면 OCR 백엔드가 0 이 된다. 지금 모드를 유지한다."
         # /api/mode 로 왔으면 wrapper 의 switching 플래그(/ocr 503)를 풀어야 한다
-        recreate_wrapper
+        finish_mode_switch
         exit 1
     fi
     echo "[mode] chandra-a 기동 (GPU 0) — chandra-b 를 끄기 전에 healthy 까지 기다린다..."
     docker compose up -d --no-deps chandra-a
     if ! wait_healthy chandra-a; then
         echo "[mode] 거절: chandra-a 가 안 떴다. 지금 모드를 유지한다."
-        recreate_wrapper
+        finish_mode_switch
         exit 1
     fi
 fi
@@ -47,18 +47,16 @@ fi
 echo "[mode] chandra-b 중지..."
 docker compose --profile ocr stop chandra-b 2>/dev/null || true
 
-set_ocr_concurrency 6
-
 echo "[mode] nginx config -> LLM (chandra-a only)..."
 cp nginx.llm.conf nginx.conf
 
 echo "[mode] LLM 기동 (GPU ${LLM_GPU}, gpu-memory-utilization=${LLM_GPU_UTIL:-0.60}, max-model-len=${LLM_MAX_MODEL_LEN:-16384})..."
 docker compose --profile llm up -d llm llmwrapper
-recreate_wrapper
 
 echo "[mode] nginx reload..."
 docker compose exec nginx nginx -s reload 2>/dev/null || \
     docker compose up -d --no-deps --force-recreate nginx
+finish_mode_switch
 
 if is_running chandra-a; then
     echo "[mode] OCR × 1 (GPU 0) + LLM Qwen3-32B-AWQ (GPU ${LLM_GPU}, util ${LLM_GPU_UTIL:-0.60}) — concurrency 6"

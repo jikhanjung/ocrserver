@@ -32,12 +32,21 @@ VLLM_URL = os.getenv("VLLM_URL", "http://nginx:80")
 VLLM_MODEL = os.getenv("VLLM_MODEL", "chandra")
 LLM_UPSTREAM = os.getenv("LLM_UPSTREAM", "http://llm:8000")  # vLLM (model per compose), role=llm only
 LLM_LOG_MAX_BYTES = int(os.getenv("LLM_LOG_MAX_BYTES", "65536"))  # truncate request/response text on insert
+# Ceiling for the OCR slot cap. The live cap (_sched.total) follows the alive
+# chandra backends: alive × OCR_PER_BACKEND_CONCURRENCY, at most this (devlog 058),
+# so a mode switch no longer needs a wrapper recreate to apply a new number.
 CONCURRENCY = int(os.getenv("OCR_CONCURRENCY", "12"))
 DPI = int(os.getenv("OCR_DPI", "150"))
 MAX_PAGE_PX = int(os.getenv("OCR_MAX_PAGE_PX", "2200"))  # cap longest side; chandra-ocr-2 max_model_len=12384
 OCR_BACKENDS = [s.strip() for s in os.getenv("OCR_BACKENDS", "chandra-a,chandra-b").split(",") if s.strip()]
 OCR_BACKEND_PORT = int(os.getenv("OCR_BACKEND_PORT", "8000"))
 OCR_PER_BACKEND_CONCURRENCY = int(os.getenv("OCR_PER_BACKEND_CONCURRENCY", "6"))
+CONC_PROBE_INTERVAL_S = float(os.getenv("OCR_CONC_PROBE_INTERVAL_S", "10"))
+# Lower the cap only after this many probes in a row agree — one slow /health
+# under load must not halve the slots. Raising is immediate.
+CONC_DOWN_STREAK = int(os.getenv("OCR_CONC_DOWN_STREAK", "3"))
+# A mode switch that never reports back (/api/mode/done) stops blocking /ocr after this.
+MODE_SWITCH_TIMEOUT_S = float(os.getenv("MODE_SWITCH_TIMEOUT_S", "1800"))
 COMPOSE_PATH = os.getenv("COMPOSE_PATH", "/etc/ocrserver-compose.yml")
 MODE_TOKEN = os.getenv("MODE_TOKEN", "")  # empty disables /api/mode entirely
 MODE_REQUEST_PATH = os.getenv("MODE_REQUEST_PATH", "/data/mode_request")
@@ -55,10 +64,11 @@ RESUME_MAX_ATTEMPTS = int(os.getenv("OCR_RESUME_MAX_ATTEMPTS", "3"))
 # of OCR, so one lock costs nothing in throughput, and waiters release the GIL.
 _pdf_lock = threading.Lock()
 
-# When True, the host-side switcher is about to recreate this wrapper container.
-# /ocr POST rejects new jobs while this is set so we don't accept work that the
-# fresh wrapper would have to resume mid-transition.
+# Set by POST /api/mode while the host-side switcher runs mode-*.sh; /ocr POST
+# answers 503 meanwhile. Cleared by POST /api/mode/done (the scripts call it at
+# the end, devlog 058) or after MODE_SWITCH_TIMEOUT_S.
 _mode_switching = False
+_mode_switching_at = 0.0
 
 _jobs: dict[str, dict] = {}
 
@@ -90,6 +100,13 @@ class _FairScheduler:
     def per_client_limit(self) -> int:
         n = max(1, len(self._active()))
         return max(1, -(-self.total // n))  # ceil
+
+    async def set_total(self, total: int) -> None:
+        """Resize the cap at runtime. Shrinking never cancels running pages;
+        it only holds new starts until inflight drops under the new cap."""
+        async with self._cond:
+            self.total = max(1, total)
+            self._cond.notify_all()
 
     def _can_start(self, key) -> bool:
         return (sum(self._inflight.values()) < self.total
@@ -142,7 +159,7 @@ def _recommended_concurrency(cache: dict, client_id: str | None, client_given: b
     over-promise. If the caller identifies itself (?client_id= / X-Client-ID)
     and isn't active yet, count it as one more sharer so the number it gets
     is the one it will actually receive once it submits."""
-    base = min(CONCURRENCY, cache["ocr_alive"] * OCR_PER_BACKEND_CONCURRENCY)
+    base = min(_sched.total, cache["ocr_alive"] * OCR_PER_BACKEND_CONCURRENCY)
     active = _sched._active()
     n = len(active)
     if client_given and client_id not in active:
@@ -157,7 +174,7 @@ def _concurrency_fields(cache: dict, client_id: str | None, client_given: bool) 
     is what one more client would get — an anonymous caller that hasn't
     submitted yet should use that one. When the caller identifies itself the
     two are equal, which is the hint that the id was picked up."""
-    base = min(CONCURRENCY, cache["ocr_alive"] * OCR_PER_BACKEND_CONCURRENCY)
+    base = min(_sched.total, cache["ocr_alive"] * OCR_PER_BACKEND_CONCURRENCY)
     active = _sched._active()
     n_new = len(active) + (0 if (client_given and client_id in active) else 1)
     return {
@@ -469,6 +486,13 @@ async def lifespan(app: FastAPI):
             print(f"[figures] cleanup: {swept}", flush=True)
     except Exception as e:
         print(f"[figures] cleanup failed: {e}", flush=True)
+    # Fit the slot cap to the backends that are up before resumed pages start.
+    try:
+        _sched.total = _target_concurrency((await _refresh_probe_cache())["ocr_alive"])
+    except Exception as e:
+        print(f"[concurrency] startup probe failed: {e}", flush=True)
+    print(f"[concurrency] start at {_sched.total} (max {CONCURRENCY})", flush=True)
+    conc_task = asyncio.create_task(_concurrency_loop())
     await _resume_processing_jobs()
     # Best-effort RO open of llmserver.db. Missing file just means the llm
     # wrapper hasn't run yet — /api/llm/* will report empty stats.
@@ -482,6 +506,7 @@ async def lifespan(app: FastAPI):
             print(f"[lifespan] llm_db RO open failed: {e}", flush=True)
             _llm_db_ro = None
     yield
+    conc_task.cancel()
     await _db.close()
     if _metrics_db is not None:
         await _metrics_db.close()
@@ -898,6 +923,47 @@ def _mode_from_probes(cache: dict, llm_gpus: int = 1) -> str:
     return f"llm+{ocr_part}" if llm_ok else ocr_part
 
 
+def _target_concurrency(alive: int) -> int:
+    """Slot cap for `alive` chandra backends. With none alive keep one
+    backend's worth, so pages go on to their retry path (a backend may be
+    seconds from healthy) instead of piling up behind a zero cap."""
+    return max(1, min(CONCURRENCY, max(1, alive) * OCR_PER_BACKEND_CONCURRENCY))
+
+
+_conc_low_streak = 0
+
+
+async def _apply_concurrency(alive: int) -> None:
+    """One step of the cap follower: raise at once, lower after
+    CONC_DOWN_STREAK consecutive lower readings."""
+    global _conc_low_streak
+    want = _target_concurrency(alive)
+    if want > _sched.total:
+        _conc_low_streak = 0
+    elif want < _sched.total:
+        _conc_low_streak += 1
+        if _conc_low_streak < CONC_DOWN_STREAK:
+            return
+        _conc_low_streak = 0
+    else:
+        _conc_low_streak = 0
+        return
+    print(f"[concurrency] {_sched.total} -> {want} (alive backends {alive})", flush=True)
+    await _sched.set_total(want)
+
+
+async def _concurrency_loop() -> None:
+    while True:
+        try:
+            cache = await _refresh_probe_cache()
+            await _apply_concurrency(cache["ocr_alive"])
+        except asyncio.CancelledError:
+            raise
+        except Exception as e:
+            print(f"[concurrency] probe failed: {e}", flush=True)
+        await asyncio.sleep(CONC_PROBE_INTERVAL_S)
+
+
 @app.get("/api/services")
 async def api_services(
     client_id: str | None = Query(None),
@@ -920,7 +986,8 @@ async def api_services(
         "_meta": {
             "chandra_url": cache.get("chandra_url"),
             "llm_url": cache.get("llm_url"),
-            "concurrency": CONCURRENCY,
+            "concurrency": _sched.total,
+            "concurrency_max": CONCURRENCY,
             "mode": _mode_from_probes(cache, _read_compose_llm_gpus()),
             "probe_age_s": round(time.time() - cache["at"], 1),
             "uptime_s": int(time.time() - _start_time),
@@ -980,7 +1047,8 @@ async def api_stats(
         **_concurrency_fields(cache, cid, cid_given),
         "mode": _mode_from_probes(cache, _read_compose_llm_gpus()),
         "uptime_s": int(time.time() - _start_time),
-        "concurrency": CONCURRENCY,
+        "concurrency": _sched.total,
+        "concurrency_max": CONCURRENCY,
         "vllm_url": VLLM_URL,
     }
 
@@ -991,10 +1059,10 @@ async def api_mode(
     x_mode_token: str | None = Header(None, alias="X-Mode-Token"),
 ):
     """Request a host-side mode switch (ocr | llm). The host's systemd path
-    unit watches MODE_REQUEST_PATH and runs mode-{ocr,llm}.sh which itself
-    recreates the wrapper container. We set _mode_switching so that /ocr
-    submits get 503 until the recreate."""
-    global _mode_switching
+    unit watches MODE_REQUEST_PATH and runs mode-{ocr,llm}.sh, which call
+    POST /api/mode/done when they finish (also when they refuse). /ocr
+    submits get 503 until then. The wrapper itself is not recreated."""
+    global _mode_switching, _mode_switching_at
     if not MODE_TOKEN:
         raise HTTPException(status_code=503, detail="mode switching disabled (no MODE_TOKEN)")
     if x_mode_token != MODE_TOKEN:
@@ -1006,14 +1074,48 @@ async def api_mode(
     with open(MODE_REQUEST_PATH, "w") as f:
         f.write(f"{mode}\n")
     _mode_switching = True
+    _mode_switching_at = time.time()
     return {"requested": mode, "switching": True}
+
+
+def _check_mode_token(token: str | None) -> None:
+    if not MODE_TOKEN:
+        raise HTTPException(status_code=503, detail="mode switching disabled (no MODE_TOKEN)")
+    if token != MODE_TOKEN:
+        raise HTTPException(status_code=403, detail="invalid token")
+
+
+@app.post("/api/mode/done")
+async def api_mode_done(x_mode_token: str | None = Header(None, alias="X-Mode-Token")):
+    """Called by mode-*.sh at the end of a switch: reopen /ocr and re-probe
+    the backends now, so the slot cap follows the new shape right away."""
+    global _mode_switching
+    _check_mode_token(x_mode_token)
+    was = _mode_switching
+    _mode_switching = False
+    _probe_cache["at"] = 0.0
+    cache = await _refresh_probe_cache()
+    want = _target_concurrency(cache["ocr_alive"])
+    if want != _sched.total:  # the script waited for health already — no streak
+        print(f"[concurrency] {_sched.total} -> {want} (mode done, alive {cache['ocr_alive']})", flush=True)
+        await _sched.set_total(want)
+    return {"switching": False, "was_switching": was,
+            "ocr_alive": cache["ocr_alive"], "concurrency": _sched.total}
+
+
+def _mode_switch_active() -> bool:
+    global _mode_switching
+    if _mode_switching and time.time() - _mode_switching_at > MODE_SWITCH_TIMEOUT_S:
+        print("[mode] switch flag timed out — reopening /ocr", flush=True)
+        _mode_switching = False
+    return _mode_switching
 
 
 @app.get("/api/mode")
 async def api_mode_status():
     return {
         "enabled": bool(MODE_TOKEN),
-        "switching": _mode_switching,
+        "switching": _mode_switch_active(),
     }
 
 
@@ -1026,7 +1128,7 @@ async def submit(
     force: bool = Form(False),
     x_client_id: str | None = Header(None),
 ):
-    if _mode_switching:
+    if _mode_switch_active():
         raise HTTPException(status_code=503, detail="mode switch in progress, please retry shortly")
     if client_id is None:
         client_id = x_client_id

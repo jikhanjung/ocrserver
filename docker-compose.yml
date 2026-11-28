@@ -12,11 +12,11 @@ services:
     restart: unless-stopped
 
   wrapper:
-    image: honestjung/ocrwrapper:0.3.17
+    image: honestjung/ocrwrapper:0.3.18
     environment:
       WRAPPER_ROLE: ocr
       VLLM_URL: http://nginx:80
-      OCR_CONCURRENCY: "${OCR_CONCURRENCY:-6}"
+      OCR_CONCURRENCY: "${OCR_CONCURRENCY:-12}"  # 상한. 실제 값 = 살아 있는 chandra × 6 (wrapper 0.3.18, devlog 058)
       OCR_DPI: "150"
       DB_PATH: /data/ocrserver.db
       LLM_DB_PATH: /data/llmserver.db
@@ -40,7 +40,7 @@ services:
   # /llm/* proxy + request/response logging (mode-llm.sh로 활성화)
   llmwrapper:
     profiles: [llm]
-    image: honestjung/ocrwrapper:0.3.17
+    image: honestjung/ocrwrapper:0.3.18
     environment:
       WRAPPER_ROLE: llm
       LLM_UPSTREAM: http://llm:8000

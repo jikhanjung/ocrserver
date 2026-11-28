@@ -270,6 +270,7 @@ Job 카운트 + OCR 백엔드 capacity. 클라이언트가 자주 폴링해도 �
   "mode": "llm+ocr",
   "uptime_s": 14,
   "concurrency": 6,
+  "concurrency_max": 12,
   "vllm_url": "http://nginx:80"
 }
 ```
@@ -283,7 +284,8 @@ Job 카운트 + OCR 백엔드 capacity. 클라이언트가 자주 폴링해도 �
 | `recommended_concurrency_new_client` | 지금 **새 클라이언트가 합류하면** 받을 값 (0.2.5+). `client_id` 없이 불렀고 아직 제출 전이면 **이 값을 쓸 것**. 자신을 밝힌 호출자에겐 위 값과 같다 |
 | `client_id` | 호출자가 밝힌 id 그대로, 없으면 `null`. 두 권장값이 다르면 id를 안 준 것 |
 | `mode` | 운영 모드 라벨 (아래 표) |
-| `concurrency` | wrapper 전체 in-flight 페이지 상한 (`OCR_CONCURRENCY`, 백엔드 수와 무관) |
+| `concurrency` | wrapper 전체 in-flight 페이지 상한의 **현재 값** (0.3.18+). 살아 있는 OCR 백엔드 수 × `OCR_PER_BACKEND_CONCURRENCY`(6) 를 따라 실행 중에 바뀐다 — 늘 때는 즉시, 줄 때는 probe 3회(약 30초) 연속 확인 뒤. 0.3.17 까지는 `OCR_CONCURRENCY` 고정값 |
+| `concurrency_max` | 위 값의 상한 (`OCR_CONCURRENCY`, 0.3.18+) |
 | `active_clients` | 지금 페이지가 처리 중이거나 대기 중인 `client_id` 수 |
 
 #### `mode` 값
@@ -346,6 +348,7 @@ target_inflight = stats["recommended_concurrency"]   # 내 몫: 혼자면 12(OCR
     "chandra_url": "http://nginx:80/health",
     "llm_url":     "http://nginx:80/llm/health",
     "concurrency": 6,
+    "concurrency_max": 12,
     "mode": "llm+ocr",
     "probe_age_s": 0.3,
     "uptime_s": 32,

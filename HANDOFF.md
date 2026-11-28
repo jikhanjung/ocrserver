@@ -1,6 +1,12 @@
-# HANDOFF — 2026-10-23 (wrapper 0.3.17 pypdfium2 · 0.3.16 패키지 고정 · 0.3.15 emSign CA 대응 · 워커 0.3.12 · codex 한도 75% 정책)
+# HANDOFF — 2026-11-28 (wrapper 0.3.18 동시 처리 수 자동 · LLM_GPU 선택 · 0.3.17 pypdfium2 · 0.3.16 패키지 고정 · 0.3.15 emSign CA 대응 · 워커 0.3.12 · codex 한도 75% 정책)
 
 > **🟢 이 박스가 현재 상태의 전부다 (2026-10-20).**
+> - **11-28 wrapper 0.3.18 (devlog 058)**: OCR 동시 처리 상한이 살아 있는 chandra 수 × 6 을 실행 중에 따른다(`OCR_CONCURRENCY`=12 는 상한만).
+>   모드 스크립트는 더 이상 wrapper 를 다시 띄우지 않고 `POST /api/mode/done`(`X-Mode-Token`)을 부른다 → 모드 전환 중에도 OCR 이 안 끊긴다.
+>   11-28 05:41 UTC 배포(로컬 빌드, **Hub push 아직 안 함**). compose 의 llmwrapper 도 0.3.18 로 적었지만 컨테이너는 0.3.17 그대로(role=llm 이라 변경 없음, 다시 띄울 때 `--no-deps`).
+>   테스트 `wrapper/tests/concurrency_follow.py`. 배포 직후 모드 `2ocr`, 동시 처리 12.
+> - **11-26 `LLM_GPU` (devlog 057)**: `.env LLM_GPU=0` 이면 llm 이 GPU 0 에 뜬다(기본 1). `mode-llm.sh` 는 그때 chandra-a 를 내리고 `--allow-no-ocr` 필수.
+>   **라이브 `.env` 에 아직 `LLM_GPU=0` 이 남아 있다** — chandra-a 가 GPU 0 에 있는 동안 llm 을 띄우면 부딪힌다(11-27 chandra 45회 재시작). GPU 1 이 비면 1 로 되돌릴 것(사용자 결정 대기).
 > - **11-24**: nginx 에 `/i2m/` 추가(devlog 056) — Image2Model 데모 컨테이너 `i2m-web`(image2model 저장소에서 띄움, CPU). 모드 파일 둘 다에 들어 있다.
 > - **10-26 갱신**:
 >   - **smo 학습은 끝났고 GPU 0 은 비어 있다**(10-26 10:17 UTC, nvo/smo 세션 통보). chandra-a 를 켤지는 사용자 결정을 기다린다(`./mode-llm.sh` → OCR + LLM, a 기동 경로는 미검증). 그동안 GPU 1 = LLM, OCR 정지.

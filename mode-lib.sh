@@ -37,21 +37,21 @@ wait_healthy() {  # wait_healthy <service> [profile] — 0 when /health answers,
     echo "[mode] $svc ready"
 }
 
-set_ocr_concurrency() {  # set_ocr_concurrency <n> — in place, keeps other .env vars (MODE_TOKEN, ...)
-    touch .env
-    if grep -q "^OCR_CONCURRENCY=" .env; then
-        sed -i "s/^OCR_CONCURRENCY=.*/OCR_CONCURRENCY=$1/" .env
-    else
-        echo "OCR_CONCURRENCY=$1" >> .env
-    fi
-}
-
 reload_nginx() {  # reload_nginx <conf> — cp keeps the inode the bind mount pins
     cp "$1" nginx.conf
     docker compose exec nginx nginx -s reload 2>/dev/null || \
         docker compose up -d --no-deps --force-recreate nginx
 }
 
-recreate_wrapper() {  # also clears the wrapper's in-memory "mode switching" flag (/ocr 503)
-    docker compose up -d --no-deps --force-recreate wrapper
+finish_mode_switch() {  # reopen /ocr (POST /api/mode flag) + make the wrapper re-probe now
+    # Since wrapper 0.3.18 the OCR slot cap follows the alive chandra backends
+    # (alive × 6, max OCR_CONCURRENCY) at runtime, so a switch no longer
+    # recreates the wrapper — in-flight OCR keeps running (devlog 058).
+    local token
+    token=$(grep -E '^MODE_TOKEN=' .env 2>/dev/null | head -1 | cut -d= -f2-)
+    if ! curl -sf -m 10 -X POST -H "X-Mode-Token: ${token}" \
+            http://localhost:8080/api/mode/done; then
+        echo "[mode] /api/mode/done 실패 — wrapper 가 10초 주기 probe 로 따라간다"
+    fi
+    echo
 }

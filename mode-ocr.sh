@@ -35,17 +35,15 @@ fi
 if wait_healthy chandra-b ocr; then n=$((n + 1)); fi
 if [ "$n" -eq 0 ]; then
     echo "[mode] OCR 백엔드가 하나도 안 떴다 — nginx 는 그대로 둔다"
-    recreate_wrapper
+    finish_mode_switch
     exit 1
 fi
-
-set_ocr_concurrency $((6 * n))
 
 echo "[mode] nginx config -> OCR (chandra-a + chandra-b, least_conn, resolve) + reload..."
 # upstream servers use `resolve`, so a stopped chandra-a simply drops out
 reload_nginx nginx.ocr.conf
 
-echo "[mode] wrapper recreate (OCR_CONCURRENCY=$((6 * n)) 적용)..."
-recreate_wrapper
+echo "[mode] wrapper 에 알림 (동시 처리 수는 살아 있는 백엔드 × 6 으로 wrapper 가 맞춘다)..."
+finish_mode_switch
 
 echo "[mode] OCR × $n — concurrency $((6 * n))"
