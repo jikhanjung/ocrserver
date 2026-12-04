@@ -53,6 +53,8 @@ services:
 
   chandra-a:
     image: honestjung/ocrserver:0.1.2
+    environment:
+      VLLM_GPU_UTIL: "${CHANDRA_GPU_UTIL:-0.40}"  # 가중치 8.6G + 작업 ~5G + KV ~6G; 동시 6 이면 충분 (devlog 059)
     deploy:
       resources:
         reservations:
@@ -75,6 +77,8 @@ services:
   chandra-b:
     profiles: [ocr]
     image: honestjung/ocrserver:0.1.2
+    environment:
+      VLLM_GPU_UTIL: "${CHANDRA_GPU_UTIL:-0.40}"  # 가중치 8.6G + 작업 ~5G + KV ~6G; 동시 6 이면 충분 (devlog 059)
     deploy:
       resources:
         reservations:
