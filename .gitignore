@@ -12,3 +12,6 @@ nginx.conf
 
 # Private shared guides: local sibling checkout only (devdocs is private, this repo is public)
 /.guides
+
+# Local scratch work (benchmarks etc.); bench.json holds real client prompts — never commit
+/work/
