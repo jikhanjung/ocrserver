@@ -18,7 +18,7 @@
 > - **곧 해야 할 작업**:
 >   - 며칠 동안 llm 요청 오류율과 JSON 깨짐 감시.
 >   - NVMe 정리 (vLLM 이미지는 되돌리기용으로 당분간 둠, build cache 84GB).
->   - HDD 테스트 모델 정리 (`/mnt/disk1/llm_models/qwen4-35b-a3b/` 약 180GB, `/mnt/disk1/strata-data` 36GB) — 사용자 결정.
+>   - (12-08 완료) HDD 테스트 모델 정리: Q8 / UD-Q6 / Strata Ultra 와 `/mnt/disk1/strata-data` 삭제. `/mnt/disk1/llm_models/qwen4-35b-a3b/` 에는 운영 모델 백업(Q4_K_M + MTP, 35GB)만 남김.
 >   - meta 프롬프트 보강은 클라이언트 쪽 일.
 
 > **🟢 이 박스가 현재 상태의 전부다 (2026-10-20).**
