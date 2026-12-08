@@ -7,7 +7,7 @@
 >     - 모델은 NVMe `/srv/ocrserver/models/qwen4-35b-a3b/`.
 >     - `--lazy-mode off --load-mode none` 으로 PLE 를 RAM 에 상주시킨다.
 >     - 4 슬롯 × 16k. 모델명은 `qwen` 그대로.
->   - **ocrwrapper 0.3.19** (wrapper·llmwrapper 02:56 UTC 재생성, 로컬 빌드, **Hub push 아직 안 함**).
+>   - **ocrwrapper 0.3.19** (wrapper·llmwrapper 02:56 UTC 재생성, Hub push 12-08, digest `9e5d2428…` = 운영 컨테이너 이미지).
 >     - llmwrapper 가 refs / meta / dedup 프롬프트(thinking off)에 `response_format` json_schema 를 붙인다 (`wrapper/llm_schemas.py`, `.env LLM_JSON_SCHEMA=0` 이면 끔).
 >     - `_meta.llm_model` 은 GGUF 이름으로 표시된다.
 > - **현재 상태**:
@@ -19,7 +19,6 @@
 >   - 며칠 동안 llm 요청 오류율과 JSON 깨짐 감시.
 >   - NVMe 정리 (vLLM 이미지는 되돌리기용으로 당분간 둠, build cache 84GB).
 >   - HDD 테스트 모델 정리 (`/mnt/disk1/llm_models/qwen4-35b-a3b/` 약 180GB, `/mnt/disk1/strata-data` 36GB) — 사용자 결정.
->   - 0.3.19 Hub push.
 >   - meta 프롬프트 보강은 클라이언트 쪽 일.
 
 > **🟢 이 박스가 현재 상태의 전부다 (2026-10-20).**

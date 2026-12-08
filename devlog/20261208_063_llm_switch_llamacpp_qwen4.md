@@ -83,4 +83,4 @@
 - meta 프롬프트 보강(language 형식, 저널명 추론 금지)은 클라이언트 쪽 일이다 (062 참조).
 - **`/no_think` 접미사(Qwen3 방식)는 Qwen4 에서 먹히지 않는다.** "Say OK. /no_think" → 답은 "OK" 지만 reasoning 164자가 따로 나왔다.
   최근 5,000건 중 이 방식은 수동 테스트 몇 건뿐이다. 실제 클라이언트 요청은 모두 `chat_template_kwargs.enable_thinking=false` 를 보낸다.
-- wrapper 0.3.19 는 로컬 빌드만 했고, Hub 에는 push 하지 않았다.
+- wrapper 0.3.19 는 12-08 에 Hub 로 push 했다 (digest `9e5d2428…`, 운영 컨테이너 이미지와 같음).
