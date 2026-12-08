@@ -358,9 +358,9 @@ target_inflight = stats["recommended_concurrency"]   # 내 몫: 혼자면 12(OCR
       "llmwrapper": "honestjung/ocrwrapper:0.2.3",
       "chandra-a": "honestjung/ocrserver:0.1.1",
       "chandra-b": "honestjung/ocrserver:0.1.1",
-      "llm": "vllm/vllm-openai:latest"
+      "llm": "ghcr.io/ggml-org/llama.cpp@sha256:…"
     },
-    "llm_model": "Qwen/Qwen3-32B-AWQ",
+    "llm_model": "Qwen4-35B-A3B-Q4_K_M",
     "llm_gpus": 1
   }
 }

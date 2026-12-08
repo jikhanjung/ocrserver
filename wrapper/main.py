@@ -4,6 +4,7 @@ import hashlib
 import io
 import json
 import os
+import re
 import threading
 import time
 import uuid
@@ -14,6 +15,7 @@ import httpx
 import pypdfium2 as pdfium
 import yaml
 import figures
+import llm_schemas
 from version import VERSION
 from fastapi import BackgroundTasks, FastAPI, File, Form, Header, HTTPException, Query, Request, UploadFile
 from fastapi.responses import HTMLResponse, Response, StreamingResponse
@@ -30,7 +32,9 @@ LLM_DB_PATH = os.getenv("LLM_DB_PATH", "/data/llmserver.db")
 PDF_DIR = os.getenv("PDF_DIR", "/data/pdfs")
 VLLM_URL = os.getenv("VLLM_URL", "http://nginx:80")
 VLLM_MODEL = os.getenv("VLLM_MODEL", "chandra")
-LLM_UPSTREAM = os.getenv("LLM_UPSTREAM", "http://llm:8000")  # vLLM (model per compose), role=llm only
+LLM_UPSTREAM = os.getenv("LLM_UPSTREAM", "http://llm:8000")  # llama.cpp llama-server (devlog 063), role=llm only
+# add a per-task response_format json_schema to known client prompts (llm_schemas.py, devlog 063)
+LLM_JSON_SCHEMA = os.getenv("LLM_JSON_SCHEMA", "1") == "1"
 LLM_LOG_MAX_BYTES = int(os.getenv("LLM_LOG_MAX_BYTES", "65536"))  # truncate request/response text on insert
 # Ceiling for the OCR slot cap. The live cap (_sched.total) follows the alive
 # chandra backends: alive × OCR_PER_BACKEND_CONCURRENCY, at most this (devlog 058),
@@ -864,6 +868,8 @@ def _refresh_compose_cache() -> dict:
             if isinstance(t, str) and t and not t.startswith("-"):
                 llm_model = t
                 break
+        if llm_model and llm_model.endswith(".gguf"):  # llama.cpp -m path → model name (devlog 063)
+            llm_model = re.sub(r"-\d{5}-of-\d{5}$", "", os.path.basename(llm_model)[:-5])
         llm_gpus = _parse_llm_gpus(llm_svc, toks)
     except Exception:
         pass
@@ -1371,6 +1377,11 @@ if WRAPPER_ROLE == "llm":
         if stream and isinstance(req_obj, dict) and "stream_options" not in req_obj:
             req_obj["stream_options"] = {"include_usage": True}
             body = json.dumps(req_obj).encode()
+
+        # Grammar-constrain the known task prompts (refs / metadata / dedup). The logged
+        # request_json is the body actually sent, so the added response_format shows there.
+        if LLM_JSON_SCHEMA and path == "chat/completions" and llm_schemas.task_schema(req_obj):
+            body = json.dumps(req_obj, ensure_ascii=False).encode()
 
         submitted_at = time.time()
         req_text = body.decode("utf-8", errors="replace")

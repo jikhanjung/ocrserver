@@ -1,4 +1,26 @@
-# HANDOFF — 2026-11-28 (wrapper 0.3.18 동시 처리 수 자동 · LLM_GPU 선택 · 0.3.17 pypdfium2 · 0.3.16 패키지 고정 · 0.3.15 emSign CA 대응 · 워커 0.3.12 · codex 한도 75% 정책)
+# HANDOFF — 2026-12-08 (LLM → llama.cpp Qwen4-35B-A3B · wrapper 0.3.19 JSON 스키마 · 0.3.18 동시 처리 수 자동 · LLM_GPU 선택 · 0.3.17 pypdfium2 · codex 한도 75% 정책)
+
+> **🟢 12-08 LLM 전환 (devlog 062·063)**
+> - **방금 한 작업**:
+>   - `llm` 을 vLLM Qwen3-32B-AWQ → **llama.cpp Qwen4-35B-A3B Q4_K_M + MTP** 로 바꿨다 (02:45 UTC).
+>     - 이미지는 digest 고정 `ghcr.io/ggml-org/llama.cpp@sha256:7f8c400f…`.
+>     - 모델은 NVMe `/srv/ocrserver/models/qwen4-35b-a3b/`.
+>     - `--lazy-mode off --load-mode none` 으로 PLE 를 RAM 에 상주시킨다.
+>     - 4 슬롯 × 16k. 모델명은 `qwen` 그대로.
+>   - **ocrwrapper 0.3.19** (wrapper·llmwrapper 02:56 UTC 재생성, 로컬 빌드, **Hub push 아직 안 함**).
+>     - llmwrapper 가 refs / meta / dedup 프롬프트(thinking off)에 `response_format` json_schema 를 붙인다 (`wrapper/llm_schemas.py`, `.env LLM_JSON_SCHEMA=0` 이면 끔).
+>     - `_meta.llm_model` 은 GGUF 이름으로 표시된다.
+> - **현재 상태**:
+>   - 모드 `llm+ocr`: chandra-a GPU 0, llm GPU 1 27.1GB + panels 섀도 3.3GB.
+>   - 실제 경로로 76건 확인: meta 78 / refs 79 tok/s (이전 19 / 22), JSON 전부 정상.
+>   - NVMe 루트 92% (남은 38GB).
+>   - Qwen3 방식 `/no_think` 는 Qwen4 에서 먹히지 않는다 (`chat_template_kwargs` 는 정상).
+> - **곧 해야 할 작업**:
+>   - 며칠 동안 llm 요청 오류율과 JSON 깨짐 감시.
+>   - NVMe 정리 (vLLM 이미지는 되돌리기용으로 당분간 둠, build cache 84GB).
+>   - HDD 테스트 모델 정리 (`/mnt/disk1/llm_models/qwen4-35b-a3b/` 약 180GB, `/mnt/disk1/strata-data` 36GB) — 사용자 결정.
+>   - 0.3.19 Hub push.
+>   - meta 프롬프트 보강은 클라이언트 쪽 일.
 
 > **🟢 이 박스가 현재 상태의 전부다 (2026-10-20).**
 > - **11-28 wrapper 0.3.18 (devlog 058)**: OCR 동시 처리 상한이 살아 있는 chandra 수 × 6 을 실행 중에 따른다(`OCR_CONCURRENCY`=12 는 상한만).

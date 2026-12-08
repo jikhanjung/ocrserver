@@ -1,6 +1,6 @@
 #!/bin/bash
-# GPU 1: Qwen3-32B-AWQ LLM — 예산제: LLM_GPU_UTIL(기본 0.60) 만 선점, 나머지는
-# FigEx / dolfinserver2 학습 등 배치 작업 공용 (devlog 045). .env 로 조절.
+# GPU 1: Qwen4-35B-A3B Q4_K_M on llama.cpp (devlog 063) — VRAM 약 27GB 고정 (가중치 + LLM_CTX 의 KV),
+# 나머지는 FigEx / dolfinserver2 학습 등 배치 작업 공용 (devlog 045). .env LLM_CTX / LLM_PARALLEL 로 조절.
 # OCR 은 GPU 0 의 chandra-a 하나로 한다. GPU 0 을 다른 작업이 쓰고 있으면
 # OCR 이 0 이 되므로 아무것도 바꾸지 않고 거절한다 (devlog 053).
 #   ./mode-llm.sh --allow-no-ocr   OCR 0 을 감수하고 LLM 만 띄운다 (LLM only, 사용자가 직접 정할 때만).
@@ -50,7 +50,7 @@ docker compose --profile ocr stop chandra-b 2>/dev/null || true
 echo "[mode] nginx config -> LLM (chandra-a only)..."
 cp nginx.llm.conf nginx.conf
 
-echo "[mode] LLM 기동 (GPU ${LLM_GPU}, gpu-memory-utilization=${LLM_GPU_UTIL:-0.60}, max-model-len=${LLM_MAX_MODEL_LEN:-16384})..."
+echo "[mode] LLM 기동 (GPU ${LLM_GPU}, ctx=${LLM_CTX:-65536}, parallel=${LLM_PARALLEL:-4})..."
 docker compose --profile llm up -d llm llmwrapper
 
 echo "[mode] nginx reload..."
@@ -59,7 +59,7 @@ docker compose exec nginx nginx -s reload 2>/dev/null || \
 finish_mode_switch
 
 if is_running chandra-a; then
-    echo "[mode] OCR × 1 (GPU 0) + LLM Qwen3-32B-AWQ (GPU ${LLM_GPU}, util ${LLM_GPU_UTIL:-0.60}) — concurrency 6"
+    echo "[mode] OCR × 1 (GPU 0) + LLM Qwen4-35B-A3B (GPU ${LLM_GPU}, llama.cpp) — concurrency 6"
 else
-    echo "[mode] LLM only — Qwen3-32B-AWQ (GPU ${LLM_GPU}, util ${LLM_GPU_UTIL:-0.60}), OCR 백엔드 없음"
+    echo "[mode] LLM only — Qwen4-35B-A3B (GPU ${LLM_GPU}, llama.cpp), OCR 백엔드 없음"
 fi

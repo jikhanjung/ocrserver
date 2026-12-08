@@ -12,7 +12,7 @@ services:
     restart: unless-stopped
 
   wrapper:
-    image: honestjung/ocrwrapper:0.3.18
+    image: honestjung/ocrwrapper:0.3.19
     environment:
       WRAPPER_ROLE: ocr
       VLLM_URL: http://nginx:80
@@ -40,7 +40,7 @@ services:
   # /llm/* proxy + request/response logging (mode-llm.sh로 활성화)
   llmwrapper:
     profiles: [llm]
-    image: honestjung/ocrwrapper:0.3.18
+    image: honestjung/ocrwrapper:0.3.19
     environment:
       WRAPPER_ROLE: llm
       LLM_UPSTREAM: http://llm:8000
@@ -98,22 +98,30 @@ services:
     restart: unless-stopped
 
   # GPU 1 (기본) — LLM 모드 (mode-llm.sh로 활성화). LLM_GPU=0 이면 GPU 0
+  # Qwen4-35B-A3B Q4_K_M on llama.cpp (devlog 062/063). vLLM 은 Qwen4 를 Hopper/Blackwell 에서만 지원.
+  # 모델은 NVMe(/srv/ocrserver/models), PLE n-gram 테이블은 --lazy-mode off + --load-mode none(mmap 안 함)으로 RAM 에 고정
+  # (HDD lazy-load 는 page cache 가 밀리면 몇 배 느려짐). MTP 사이드카로 speculative decoding (lossless).
+  # 슬롯당 컨텍스트 = LLM_CTX / LLM_PARALLEL.
   llm:
     profiles: [llm]
-    image: honestjung/vllm-openai:0.20.2-p1
+    image: ghcr.io/ggml-org/llama.cpp@sha256:7f8c400f41fee1d7599f54a3a1a81d5b52043de14b4809ae6c10dac1e75ffd41  # server-cuda, build 13024 (2ed8d0971)
     command: >-
-      Qwen/Qwen3-32B-AWQ
-      --served-model-name qwen
-      --dtype float16
+      -m /models/Qwen4-35B-A3B-Q4_K_M-00001-of-00003.gguf
+      --alias qwen
+      -ngl 999
+      -c ${LLM_CTX:-65536}
+      -np ${LLM_PARALLEL:-4}
+      --jinja
+      --lazy-mode off
+      --load-mode none
+      --spec-type draft-mtp
+      -md /models/mtp-Qwen4-35B-A3B-Q8_0.gguf
+      --spec-draft-n-max 2
+      --metrics
       --host 0.0.0.0
       --port 8000
-      --gpu-memory-utilization ${LLM_GPU_UTIL:-0.60}
-      --max-model-len ${LLM_MAX_MODEL_LEN:-16384}
-      --trust-remote-code
-      --enforce-eager
     volumes:
-      - /mnt/disk1/ocrserver/hf_cache:/root/.cache/huggingface  # HDD (10-23, devlog 054)
-      - /etc/ssl/certs/ca-certificates.crt:/etc/ssl/certs/ca-certificates.crt:ro
+      - /srv/ocrserver/models/qwen4-35b-a3b:/models:ro  # NVMe (devlog 063)
     deploy:
       resources:
         reservations:
@@ -126,5 +134,5 @@ services:
       interval: 30s
       timeout: 10s
       retries: 60
-      start_period: 1800s
+      start_period: 900s
     restart: unless-stopped

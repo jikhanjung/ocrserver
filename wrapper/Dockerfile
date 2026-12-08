@@ -13,7 +13,7 @@ RUN pip install --no-cache-dir -U "pip>=26.2.2" \
     && pip install --no-cache-dir -r /tmp/requirements.lock
 
 WORKDIR /app
-COPY main.py figures.py version.py dashboard.html figures.html status.html metrics.html ./
+COPY main.py figures.py llm_schemas.py version.py dashboard.html figures.html status.html metrics.html ./
 COPY static ./static
 
 CMD ["uvicorn", "main:app", "--host", "0.0.0.0", "--port", "8000"]

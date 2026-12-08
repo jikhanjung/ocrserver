@@ -26,7 +26,7 @@ containers + nginx, all orchestrated by `docker compose`.
 | `wrapper` | `honestjung/ocrwrapper` | FastAPI: `/ocr` upload, `/api/*`, dashboard at `/`, `/status`, `/metrics` |
 | `chandra-a` | `honestjung/ocrserver` | vLLM serving Chandra on GPU 0 (always on) |
 | `chandra-b` | `honestjung/ocrserver` | vLLM serving Chandra on GPU 1 (`profiles: [ocr]`) |
-| `llm` | `honestjung/vllm-openai` (`vllm/vllm-openai` + security layer, `Dockerfile.vllm-patch`) | Qwen3-32B-AWQ general LLM on GPU 1, or GPU 0 with `.env LLM_GPU=0` (`profiles: [llm]`) |
+| `llm` | `ghcr.io/ggml-org/llama.cpp` server-cuda (pinned digest) | Qwen4-35B-A3B Q4_K_M + MTP general LLM on GPU 1 (model on NVMe `/srv/ocrserver/models`), or GPU 0 with `.env LLM_GPU=0` (`profiles: [llm]`, devlog 063) |
 | `nginx` | `nginx:alpine` | Front routing, with per-mode config (`nginx.ocr.conf` / `nginx.llm.conf`) |
 
 ### Operating modes
@@ -34,7 +34,7 @@ containers + nginx, all orchestrated by `docker compose`.
 The host is a single RTX 8000 × 2 server. Two GPUs, three operating shapes:
 
 - **OCR 2 GPU** (`mode-ocr.sh`) — chandra-a + chandra-b, no LLM. Max OCR throughput.
-- **OCR + LLM** (`mode-llm.sh`) — chandra-a on GPU 0, Qwen3-32B-AWQ on GPU 1.
+- **OCR + LLM** (`mode-llm.sh`) — chandra-a on GPU 0, Qwen4-35B-A3B (llama.cpp) on GPU 1.
 - **LLM only** — rare, only if OCR is idle. `mode-llm.sh --allow-no-ocr`; with `.env LLM_GPU=0` Qwen takes GPU 0 (chandra-a stopped) when GPU 1 is held by other work (devlog 057).
 
 GPU 0 is not always chandra-a's: other jobs (figsplit training) may hold it

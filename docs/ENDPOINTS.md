@@ -50,7 +50,7 @@ curl -s -X POST $BASE/ocr -F "file=@doc.pdf" -F "client_id=myapp"
 └────┬────┘
      │
      ├─ /ocr, /api/, /          → wrapper (FastAPI, Job 관리)
-     ├─ /llm/                   → llm (vLLM, Qwen3-32B-AWQ)
+     ├─ /llm/                   → llmwrapper → llm (llama.cpp, Qwen4-35B-A3B)
      └─ /health, /v1/*          → chandra-a (vLLM, Chandra OCR)
 ```
 
@@ -141,12 +141,14 @@ target_inflight = stats["recommended_concurrency"]
 
 ---
 
-## 2. LLM — Qwen3-32B-AWQ 범용 언어 모델
+## 2. LLM — Qwen4-35B-A3B 범용 언어 모델
 
-OpenAI 호환 API. 경로 `/llm/` 이하가 vLLM(`llm:8000/`)으로 라우팅된다.
+OpenAI 호환 API. 경로 `/llm/` 이하가 llmwrapper(요청 기록) → llama.cpp `llama-server`(`llm:8000/`)로 라우팅된다 (devlog 063).
 
-- **모델명**: `qwen` (`--served-model-name`; 실제 HF id는 `/api/services`의 `_meta.llm_model`)
-- **컨텍스트**: 최대 32,768 토큰
+- **모델명**: `qwen` (`--alias`; 실제 모델은 `/api/services`의 `_meta.llm_model`, Q4_K_M GGUF + MTP)
+- **컨텍스트**: 슬롯당 16,384 토큰 × 4 슬롯 (`.env LLM_CTX` / `LLM_PARALLEL`)
+- **thinking**: Qwen4 는 기본이 thinking 이다. 끄려면 `chat_template_kwargs: {"enable_thinking": false}`; 생각은 `reasoning_content` 로 따로 온다
+- **JSON 스키마 자동 추가**: 참고문헌 파싱 / 서지 메타 / 참고문헌 중복 제거 프롬프트(첫 줄로 식별)에 thinking off 요청이면 llmwrapper 가 `response_format` json_schema 를 붙인다. 요청에 `response_format` 이 이미 있으면 그대로 둔다 (`wrapper/llm_schemas.py`, `.env LLM_JSON_SCHEMA=0` 이면 끔)
 - **GPU**: GPU 1 (LLM 모드 시)
 
 ### 주요 엔드포인트
@@ -310,7 +312,7 @@ curl -X POST http://localhost:8080/v1/chat/completions \
 GPU 1을 OCR 또는 LLM 용도로 전환한다.
 
 ### LLM 모드 (기본)
-GPU 0: OCR, GPU 1: Qwen3-32B-AWQ
+GPU 0: OCR, GPU 1: Qwen4-35B-A3B (llama.cpp)
 
 ```bash
 sudo /srv/ocrserver/mode-llm.sh
