@@ -169,56 +169,67 @@ curl -X POST http://localhost:8080/llm/v1/chat/completions \
     "model": "qwen",
     "messages": [
       {"role": "system", "content": "당신은 논문을 분석하는 전문가입니다."},
-      {"role": "user", "content": "다음 텍스트를 요약해 주세요: ..."}
+      {"role": "user", "content": "다음 초록을 세 문장으로 요약해 줘: ..."}
     ],
-    "max_tokens": 512,
-    "temperature": 0.7
+    "max_tokens": 1024,
+    "temperature": 0.1,
+    "chat_template_kwargs": {"enable_thinking": false}
   }'
 ```
+
+- `model`: 항상 `"qwen"` 을 보낸다 (별칭).
+- `chat_template_kwargs.enable_thinking`: 빠른 답이 필요하면 `false`. 빼면 thinking 이 켜진다 (아래 참조).
+- `stream: true` 면 SSE 스트리밍 (아래 참조).
+- 인증 없음. OpenAI SDK 는 `api_key` 에 아무 값이나 넣는다.
 
 응답:
 ```json
 {
   "id": "chatcmpl-xxx",
   "object": "chat.completion",
-  "model": "qwen",
+  "model": "Qwen4-35B-A3B-Q4_K_M",
   "choices": [{
     "index": 0,
-    "message": {"role": "assistant", "content": "..."},
-    "finish_reason": "stop"
+    "finish_reason": "stop",
+    "message": {
+      "role": "assistant",
+      "content": "답변 본문",
+      "reasoning_content": "(thinking 을 켰을 때만) 생각한 내용"
+    }
   }],
-  "usage": {"prompt_tokens": 50, "completion_tokens": 120, "total_tokens": 170}
+  "usage": {"prompt_tokens": 42, "completion_tokens": 39, "total_tokens": 81}
 }
 ```
 
-### Thinking 모드 비활성화
+- 답은 `choices[0].message.content`.
+- `model` 에는 실제로 응답한 모델명이 온다 (요청의 `qwen` 이 아님).
+- `finish_reason` 이 `"length"` 면 `max_tokens` 에서 잘린 것이다.
 
-Qwen3는 기본적으로 Chain-of-Thought(`<think>` 태그)를 출력한다.  
-빠른 응답이 필요하면 비활성화:
+### Thinking 모드
 
-```bash
-curl -X POST http://localhost:8080/llm/v1/chat/completions \
-  -H "Content-Type: application/json" \
-  -d '{
-    "model": "qwen",
-    "messages": [{"role": "user", "content": "안녕하세요"}],
-    "max_tokens": 200,
-    "chat_template_kwargs": {"enable_thinking": false}
-  }'
-```
+Qwen4 는 기본으로 생각(thinking)을 먼저 한다. 생각한 내용은 `content` 와 분리되어 `message.reasoning_content` 로 온다.
+빠른 답이 필요하면 `"chat_template_kwargs": {"enable_thinking": false}` 로 끈다.
+
+- **Qwen3 의 `/no_think` 접미사는 Qwen4 에서는 효과가 없다.** 답은 맞게 나와도 reasoning 은 그대로 만들어진다.
+- 서지 처리용 JSON 스키마 자동 추가는 thinking 을 끈 요청에만 적용된다 (위 "JSON 스키마 자동 추가").
 
 ### 스트리밍
 
 ```bash
-curl -X POST http://localhost:8080/llm/v1/chat/completions \
+curl -N -X POST http://localhost:8080/llm/v1/chat/completions \
   -H "Content-Type: application/json" \
   -d '{
     "model": "qwen",
     "messages": [{"role": "user", "content": "파이썬으로 Hello World 작성해줘"}],
     "max_tokens": 300,
-    "stream": true
+    "stream": true,
+    "chat_template_kwargs": {"enable_thinking": false}
   }'
 ```
+
+`data: {...}` 줄이 이어서 오고 `data: [DONE]` 으로 끝난다.
+각 청크의 `choices[0].delta.content` 를 이어 붙이면 답이 된다 (thinking 을 켰으면 `delta.reasoning_content` 가 먼저 온다).
+청크의 `model` 도 실제 모델명이다.
 
 ### Python 클라이언트 예시
 
