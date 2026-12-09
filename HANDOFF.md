@@ -1,4 +1,8 @@
-# HANDOFF — 2026-12-09 (wrapper 0.3.21 참고문헌 스키마 상·하한 · 0.3.20 응답 모델명 · LLM → llama.cpp Qwen4-35B-A3B · wrapper 0.3.19 JSON 스키마 · 0.3.18 동시 처리 수 자동 · LLM_GPU 선택 · 0.3.17 pypdfium2 · codex 한도 75% 정책)
+# HANDOFF — 2026-12-09 (LLM 2×128K·이미지 · wrapper 0.3.22 도구 요청 제외 · 0.3.21 참고문헌 스키마 상·하한 · 0.3.20 응답 모델명 · LLM → llama.cpp Qwen4-35B-A3B · wrapper 0.3.19 JSON 스키마 · 0.3.18 동시 처리 수 자동 · LLM_GPU 선택 · 0.3.17 pypdfium2 · codex 한도 75% 정책)
+
+> **🟢 12-09 LLM 2 × 128K · 이미지 입력 · wrapper 0.3.22 (devlog 066)**: `.env LLM_CTX=262144 LLM_PARALLEL=2` → 요청당 131,072 토큰, 동시에 2건.
+> `--mmproj` (NVMe `mmproj-Qwen4-35B-A3B-Q8_0.gguf`)로 이미지 입력이 된다. 0.3.22 는 `tools` 요청에 JSON 스키마를 붙이지 않고, 요청 기록의 base64 이미지는 길이만 남긴다.
+> GPU 1 의 llm 33.8GB. Hub push 12-09, digest `b345ebe7…`.
 
 > **🟢 12-09 wrapper 0.3.21 (devlog 065)**: 참고문헌 스키마의 `minItems` 1 이 참고문헌이 아닌 입력(표·도판 설명)을 빈 항목 반복 → max_tokens 잘림으로 만들었다 (47/4,178건).
 > 이제 입력에 연도가 없으면 `[]` 를 허용하고, `maxItems = max(줄 수, 연도 수)` 를 건다. Hub push 12-09, digest `9f781556…`.

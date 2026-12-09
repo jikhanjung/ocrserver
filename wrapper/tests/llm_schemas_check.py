@@ -23,6 +23,10 @@ assert L.task_schema(r) == "references"
 assert L.task_schema(req("You are parsing the REFERENCES", chat_template_kwargs={"enable_thinking": True})) is None
 assert L.task_schema(req("You are parsing the REFERENCES", chat_template_kwargs={"enable_thinking": False})) == "references"
 assert L.task_schema({}) is None and L.task_schema([]) is None
+_tools = [{"type": "function", "function": {"name": "search", "parameters": {"type": "object"}}}]
+r = req("You are parsing the REFERENCES", tools=_tools)
+assert L.task_schema(r) is None and "response_format" not in r          # tool requests never constrained
+assert L.task_schema(req("You are parsing the REFERENCES", tools=[])) == "references"   # empty list = no tools
 r = req("You are parsing the REFERENCES")
 L.task_schema(r)
 sch = r["response_format"]["json_schema"]["schema"]

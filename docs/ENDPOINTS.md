@@ -146,9 +146,17 @@ target_inflight = stats["recommended_concurrency"]
 OpenAI 호환 API. 경로 `/llm/` 이하가 llmwrapper(요청 기록) → llama.cpp `llama-server`(`llm:8000/`)로 라우팅된다 (devlog 063).
 
 - **모델명**: 요청은 `qwen` (`--alias`). 응답의 `model` 은 실제로 서빙 중인 모델(`Qwen4-35B-A3B-Q4_K_M`)로 바뀌어 온다 — OpenAI 가 별칭을 날짜 붙은 id 로 돌려주는 것과 같은 방식 (0.3.20, `.env LLM_REPORT_MODEL=0` 이면 끔). `/api/services` 의 `_meta.llm_model` 도 같은 이름
-- **컨텍스트**: 슬롯당 16,384 토큰 × 4 슬롯 (`.env LLM_CTX` / `LLM_PARALLEL`)
+- **컨텍스트**: 요청당 **131,072 토큰**(입력 + 출력) × 2 슬롯 = 동시에 2건 (`.env LLM_CTX=262144` / `LLM_PARALLEL=2`, devlog 066). 3번째 요청부터는 슬롯이 빌 때까지 기다린다
+  - 모델 자체 한계는 1M. llama.cpp 는 `LLM_CTX` 를 슬롯 수로 나눠 쓴다
+  - 프롬프트 캐시: 같은 앞부분(시스템 프롬프트·도구 정의·지난 대화)을 다시 보내면 앞부분을 가장 많이 공유하는 슬롯에 붙어 그 부분은 다시 계산하지 않는다 (llama.cpp 기본값 그대로)
+  - 긴 입력은 읽는 데 시간이 든다: 10만 토큰 입력 ≈ 160초 (약 620 토큰/초), 출력은 약 55–90 토큰/초
+- **이미지 입력**: 된다 (`--mmproj`, devlog 066). OpenAI 방식 `{"type": "image_url", "image_url": {"url": "data:image/jpeg;base64,..."}}` 를 `content` 배열에 넣는다
+  - 1600×1200 이미지 ≈ 1,900 토큰. 요청 본문은 32MB 까지 (nginx)
+  - 요청 기록(`llmserver.db`)에는 base64 대신 `<N chars omitted>` 만 남는다
+- **도구 호출**: OpenAI 방식 `tools` / `tool_calls` 가 된다 (`--jinja`)
+- **샘플링 기본값**: 요청에 안 넣으면 thinking 모드 권장값(`temperature 1.0`, `top_p 0.95`, `top_k 20`, `min_p 0.05`). Qwen 의 non-thinking 권장값은 `temperature 0.7`, `top_p 0.8`, `top_k 20`, `min_p 0`, `presence_penalty 1.5` — thinking 을 끌 때는 요청에 직접 넣는다
 - **thinking**: Qwen4 는 기본이 thinking 이다. 끄려면 `chat_template_kwargs: {"enable_thinking": false}`; 생각은 `reasoning_content` 로 따로 온다
-- **JSON 스키마 자동 추가**: 참고문헌 파싱 / 서지 메타 / 참고문헌 중복 제거 프롬프트(첫 줄로 식별)에 thinking off 요청이면 llmwrapper 가 `response_format` json_schema 를 붙인다. 요청에 `response_format` 이 이미 있으면 그대로 둔다 (`wrapper/llm_schemas.py`, `.env LLM_JSON_SCHEMA=0` 이면 끔)
+- **JSON 스키마 자동 추가**: 참고문헌 파싱 / 서지 메타 / 참고문헌 중복 제거 프롬프트(첫 줄로 식별)에 thinking off 요청이면 llmwrapper 가 `response_format` json_schema 를 붙인다. 요청에 `response_format` 이나 `tools` 가 있으면 그대로 둔다 (0.3.22, `wrapper/llm_schemas.py`, `.env LLM_JSON_SCHEMA=0` 이면 끔)
 - **GPU**: GPU 1 (LLM 모드 시)
 
 ### 주요 엔드포인트

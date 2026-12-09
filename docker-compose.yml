@@ -12,7 +12,7 @@ services:
     restart: unless-stopped
 
   wrapper:
-    image: honestjung/ocrwrapper:0.3.21
+    image: honestjung/ocrwrapper:0.3.22
     environment:
       WRAPPER_ROLE: ocr
       VLLM_URL: http://nginx:80
@@ -40,7 +40,7 @@ services:
   # /llm/* proxy + request/response logging (mode-llm.sh로 활성화)
   llmwrapper:
     profiles: [llm]
-    image: honestjung/ocrwrapper:0.3.21
+    image: honestjung/ocrwrapper:0.3.22
     environment:
       WRAPPER_ROLE: llm
       LLM_UPSTREAM: http://llm:8000
@@ -109,14 +109,15 @@ services:
       -m /models/Qwen4-35B-A3B-Q4_K_M-00001-of-00003.gguf
       --alias qwen
       -ngl 999
-      -c ${LLM_CTX:-65536}
-      -np ${LLM_PARALLEL:-4}
+      -c ${LLM_CTX:-262144}
+      -np ${LLM_PARALLEL:-2}
       --jinja
       --lazy-mode off
       --load-mode none
       --spec-type draft-mtp
       -md /models/mtp-Qwen4-35B-A3B-Q8_0.gguf
       --spec-draft-n-max 2
+      --mmproj /models/mmproj-Qwen4-35B-A3B-Q8_0.gguf
       --metrics
       --host 0.0.0.0
       --port 8000

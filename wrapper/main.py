@@ -383,6 +383,15 @@ async def db_llm_init() -> None:
     await _llm_db.commit()
 
 
+# Image inputs (vision, devlog 066) arrive as base64 data URLs; the log keeps the text and only the
+# length of each image, so one picture can't push the prompt out of the LLM_LOG_MAX_BYTES budget.
+_DATA_URL = re.compile(r'(data:[\w/\\+.-]+;base64,)((?:[A-Za-z0-9+/=]|\\/){256,})')
+
+
+def _strip_data_urls(s: str) -> str:
+    return _DATA_URL.sub(lambda m: f"{m.group(1)}<{len(m.group(2))} chars omitted>", s)
+
+
 def _truncate(s: str | None, limit: int = LLM_LOG_MAX_BYTES) -> str | None:
     if s is None:
         return None
@@ -1420,7 +1429,7 @@ if WRAPPER_ROLE == "llm":
             body = json.dumps(req_obj, ensure_ascii=False).encode()
 
         submitted_at = time.time()
-        req_text = body.decode("utf-8", errors="replace")
+        req_text = _strip_data_urls(body.decode("utf-8", errors="replace"))
         upstream_headers = {"Content-Type": "application/json"}
         # Like OpenAI's alias -> dated id, answer with the model actually served (the
         # request's "qwen" is an alias). The DB row records it too (request_json keeps the alias).

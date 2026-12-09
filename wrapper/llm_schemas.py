@@ -16,7 +16,9 @@ the server grammar-constrain the output. Notes from the benchmark (devlog 062):
 Matching is by the start of the last user message (the client prompts' fixed first line).
 Only explicit thinking-off requests (chat_template_kwargs.enable_thinking=false, which all three
 client prompts send) are constrained: with thinking on the grammar would also bind the reasoning.
-A request that already carries response_format, or matches nothing, is left untouched.
+A request that already carries response_format, carries tools (a grammar would break tool calls;
+an assistant whose prompt mentions "references" must never be caught, devlog 066), or matches
+nothing, is left untouched.
 """
 
 import re
@@ -98,7 +100,7 @@ def refs_bounds(text: str) -> tuple[int, int]:
 
 def task_schema(req: dict) -> str | None:
     """Add response_format to a known task request in place. Returns the schema name or None."""
-    if not isinstance(req, dict) or "response_format" in req:
+    if not isinstance(req, dict) or "response_format" in req or req.get("tools") or req.get("functions"):
         return None
     ctk = req.get("chat_template_kwargs")
     if not (isinstance(ctk, dict) and ctk.get("enable_thinking") is False):
