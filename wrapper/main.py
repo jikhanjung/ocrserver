@@ -869,7 +869,7 @@ def _refresh_compose_cache() -> dict:
                 llm_model = t
                 break
         if llm_model and llm_model.endswith(".gguf"):  # llama.cpp -m path → model name (devlog 063)
-            llm_model = re.sub(r"-\d{5}-of-\d{5}$", "", os.path.basename(llm_model)[:-5])
+            llm_model = _gguf_model_name(llm_model)
         llm_gpus = _parse_llm_gpus(llm_svc, toks)
     except Exception:
         pass
@@ -1342,6 +1342,42 @@ def _log_llm_safe(coro_kwargs: dict) -> None:
     asyncio.create_task(_go())
 
 
+_llm_model_cache: dict = {"name": None, "at": 0.0}
+_LLM_MODEL_TTL = 300.0
+LLM_REPORT_MODEL = os.getenv("LLM_REPORT_MODEL", "1") == "1"
+
+
+def _gguf_model_name(path: str) -> str | None:
+    """'/models/Qwen4-35B-A3B-Q4_K_M-00001-of-00003.gguf' -> 'Qwen4-35B-A3B-Q4_K_M'."""
+    if not isinstance(path, str) or not path:
+        return None
+    name = os.path.basename(path)
+    if name.endswith(".gguf"):
+        name = name[:-5]
+    return re.sub(r"-\d{5}-of-\d{5}$", "", name) or None
+
+
+async def _llm_model_name() -> str | None:
+    """The model the llm backend actually serves, from llama-server GET /props (model_path),
+    cached for 5 min. None when unknown (e.g. a vLLM backend without /props) — then the
+    response's own model field is left as it is."""
+    if not LLM_REPORT_MODEL:
+        return None
+    now = time.time()
+    if now - _llm_model_cache["at"] < _LLM_MODEL_TTL:
+        return _llm_model_cache["name"]
+    name = _llm_model_cache["name"]
+    try:
+        async with httpx.AsyncClient(timeout=3) as client:
+            r = await client.get(f"{LLM_UPSTREAM.rstrip('/')}/props")
+        if r.is_success:
+            name = _gguf_model_name((r.json() or {}).get("model_path")) or name
+    except Exception:
+        pass
+    _llm_model_cache.update(name=name, at=now)
+    return name
+
+
 if WRAPPER_ROLE == "llm":
 
     @app.api_route("/v1/{path:path}", methods=["GET", "POST"])
@@ -1386,6 +1422,11 @@ if WRAPPER_ROLE == "llm":
         submitted_at = time.time()
         req_text = body.decode("utf-8", errors="replace")
         upstream_headers = {"Content-Type": "application/json"}
+        # Like OpenAI's alias -> dated id, answer with the model actually served (the
+        # request's "qwen" is an alias). The DB row records it too (request_json keeps the alias).
+        served = await _llm_model_name()
+        if served:
+            model = served
 
         if not stream:
             async with httpx.AsyncClient(timeout=600) as client:
@@ -1404,11 +1445,15 @@ if WRAPPER_ROLE == "llm":
             latency_ms = int((time.time() - submitted_at) * 1000)
             usage: dict = {}
             content = ""
+            out_body = r.content
             try:
                 resp_json = r.json()
                 if isinstance(resp_json, dict):
                     usage = resp_json.get("usage") or {}
                     content = _extract_completion_text(resp_json)
+                    if served and "model" in resp_json:
+                        resp_json["model"] = served
+                        out_body = json.dumps(resp_json, ensure_ascii=False).encode()
             except Exception:
                 content = r.text
             await db_llm_insert(
@@ -1424,7 +1469,7 @@ if WRAPPER_ROLE == "llm":
                 streamed=0,
             )
             return Response(
-                content=r.content, status_code=r.status_code,
+                content=out_body, status_code=r.status_code,
                 media_type=r.headers.get("Content-Type", "application/json"),
             )
 
@@ -1449,24 +1494,25 @@ if WRAPPER_ROLE == "llm":
                             # SSE: "data: {...}" lines separated by blank lines.
                             # aiter_lines() strips the trailing \n, so we add
                             # back \n + the SSE blank-line separator.
-                            yield (line + "\n").encode()
-                            if line.startswith("data: "):
-                                payload = line[6:]
-                                if payload.strip() == "[DONE]":
-                                    continue
+                            obj = None
+                            if line.startswith("data: ") and line[6:].strip() != "[DONE]":
                                 try:
-                                    obj = json.loads(payload)
+                                    obj = json.loads(line[6:])
                                 except Exception:
-                                    continue
-                                if isinstance(obj, dict):
-                                    if obj.get("usage"):
-                                        usage = obj["usage"]
-                                    for choice in obj.get("choices") or []:
-                                        delta = choice.get("delta") or {}
-                                        if isinstance(delta.get("content"), str):
-                                            accumulated.append(delta["content"])
-                                        elif isinstance(choice.get("text"), str):
-                                            accumulated.append(choice["text"])
+                                    obj = None
+                            if served and isinstance(obj, dict) and "model" in obj:
+                                obj["model"] = served
+                                line = "data: " + json.dumps(obj, ensure_ascii=False)
+                            yield (line + "\n").encode()
+                            if isinstance(obj, dict):
+                                if obj.get("usage"):
+                                    usage = obj["usage"]
+                                for choice in obj.get("choices") or []:
+                                    delta = choice.get("delta") or {}
+                                    if isinstance(delta.get("content"), str):
+                                        accumulated.append(delta["content"])
+                                    elif isinstance(choice.get("text"), str):
+                                        accumulated.append(choice["text"])
                 ended_normally = True
             except (asyncio.CancelledError, GeneratorExit):
                 error_msg = "client_abort"

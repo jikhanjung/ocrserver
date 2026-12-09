@@ -1,4 +1,7 @@
-# HANDOFF — 2026-12-08 (LLM → llama.cpp Qwen4-35B-A3B · wrapper 0.3.19 JSON 스키마 · 0.3.18 동시 처리 수 자동 · LLM_GPU 선택 · 0.3.17 pypdfium2 · codex 한도 75% 정책)
+# HANDOFF — 2026-12-09 (wrapper 0.3.20 응답 모델명 · LLM → llama.cpp Qwen4-35B-A3B · wrapper 0.3.19 JSON 스키마 · 0.3.18 동시 처리 수 자동 · LLM_GPU 선택 · 0.3.17 pypdfium2 · codex 한도 75% 정책)
+
+> **🟢 12-09 wrapper 0.3.20 (devlog 064)**: llmwrapper 가 응답의 `model` 을 실제 모델명(`Qwen4-35B-A3B-Q4_K_M`, llama-server `/props` 에서 5분 캐시)으로 바꿔 준다.
+> 스트리밍도 마찬가지이고, DB `llm_requests.model` 에도 이 이름이 남는다 (요청 본문의 `qwen` 은 `request_json` 에 그대로). 끄려면 `.env LLM_REPORT_MODEL=0`. Hub push 12-09, digest `6b0aca64…`.
 
 > **🟢 12-08 LLM 전환 (devlog 062·063)**
 > - **방금 한 작업**:

@@ -145,7 +145,7 @@ target_inflight = stats["recommended_concurrency"]
 
 OpenAI 호환 API. 경로 `/llm/` 이하가 llmwrapper(요청 기록) → llama.cpp `llama-server`(`llm:8000/`)로 라우팅된다 (devlog 063).
 
-- **모델명**: `qwen` (`--alias`; 실제 모델은 `/api/services`의 `_meta.llm_model`, Q4_K_M GGUF + MTP)
+- **모델명**: 요청은 `qwen` (`--alias`). 응답의 `model` 은 실제로 서빙 중인 모델(`Qwen4-35B-A3B-Q4_K_M`)로 바뀌어 온다 — OpenAI 가 별칭을 날짜 붙은 id 로 돌려주는 것과 같은 방식 (0.3.20, `.env LLM_REPORT_MODEL=0` 이면 끔). `/api/services` 의 `_meta.llm_model` 도 같은 이름
 - **컨텍스트**: 슬롯당 16,384 토큰 × 4 슬롯 (`.env LLM_CTX` / `LLM_PARALLEL`)
 - **thinking**: Qwen4 는 기본이 thinking 이다. 끄려면 `chat_template_kwargs: {"enable_thinking": false}`; 생각은 `reasoning_content` 로 따로 온다
 - **JSON 스키마 자동 추가**: 참고문헌 파싱 / 서지 메타 / 참고문헌 중복 제거 프롬프트(첫 줄로 식별)에 thinking off 요청이면 llmwrapper 가 `response_format` json_schema 를 붙인다. 요청에 `response_format` 이 이미 있으면 그대로 둔다 (`wrapper/llm_schemas.py`, `.env LLM_JSON_SCHEMA=0` 이면 끔)
