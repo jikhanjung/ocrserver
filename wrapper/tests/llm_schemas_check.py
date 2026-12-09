@@ -25,7 +25,18 @@ assert L.task_schema(req("You are parsing the REFERENCES", chat_template_kwargs=
 assert L.task_schema({}) is None and L.task_schema([]) is None
 r = req("You are parsing the REFERENCES")
 L.task_schema(r)
-assert r["response_format"]["json_schema"]["schema"]["minItems"] == 1
+sch = r["response_format"]["json_schema"]["schema"]
+assert (sch["minItems"], sch["maxItems"]) == (0, 1)        # no year anywhere: "[]" allowed
+r = req("You are parsing the REFERENCES\nrules...\n--- REFERENCES TEXT ---\nA 2001. X.\n\n B 2002. Y.\n  \nC 2003. Z.\n")
+L.task_schema(r); sch = r["response_format"]["json_schema"]["schema"]
+assert (sch["minItems"], sch["maxItems"]) == (1, 3)        # 3 lines, 3 years
+r = req("You are parsing the REFERENCES\n--- REFERENCES TEXT ---\nA (2015).145. B (2016).146. C (2017a). D 1999.\n")
+L.task_schema(r); sch = r["response_format"]["json_schema"]["schema"]
+assert (sch["minItems"], sch["maxItems"]) == (1, 4)        # refs run together on one line: years bound
+r = req("You are parsing the REFERENCES\n--- REFERENCES TEXT ---\nPlate V.\n25.\n26.\nW.G. Browning del.\n")
+L.task_schema(r); sch = r["response_format"]["json_schema"]["schema"]
+assert (sch["minItems"], sch["maxItems"]) == (0, 4)        # plate caption: no year
+assert "maxItems" not in L.REFS_SCHEMA and L.REFS_SCHEMA["minItems"] == 1   # shared schema not mutated
 print("synthetic ok")
 
 if len(sys.argv) > 1:
