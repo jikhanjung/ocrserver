@@ -1,4 +1,6 @@
-# HANDOFF — 2026-12-09 (LLM 2×128K·이미지 · wrapper 0.3.22 도구 요청 제외 · 0.3.21 참고문헌 스키마 상·하한 · 0.3.20 응답 모델명 · LLM → llama.cpp Qwen4-35B-A3B · wrapper 0.3.19 JSON 스키마 · 0.3.18 동시 처리 수 자동 · LLM_GPU 선택 · 0.3.17 pypdfium2 · codex 한도 75% 정책)
+# HANDOFF — 2026-12-09 (wrapper 0.3.23 /llm 1,800초 · LLM 2×128K·이미지 · wrapper 0.3.22 도구 요청 제외 · 0.3.21 참고문헌 스키마 상·하한 · 0.3.20 응답 모델명 · LLM → llama.cpp Qwen4-35B-A3B · wrapper 0.3.19 JSON 스키마 · 0.3.18 동시 처리 수 자동 · LLM_GPU 선택 · 0.3.17 pypdfium2 · codex 한도 75% 정책)
+
+> **🟢 12-09 wrapper 0.3.23 (devlog 067)**: `/llm/` 시간 초과 600 → 1,800초 (nginx `proxy_read_timeout`, llmwrapper `LLM_UPSTREAM_TIMEOUT`). Hub push 12-09, digest `b5d27de3…`.
 
 > **🟢 12-09 LLM 2 × 128K · 이미지 입력 · wrapper 0.3.22 (devlog 066)**: `.env LLM_CTX=262144 LLM_PARALLEL=2` → 요청당 131,072 토큰, 동시에 2건.
 > `--mmproj` (NVMe `mmproj-Qwen4-35B-A3B-Q8_0.gguf`)로 이미지 입력이 된다. 0.3.22 는 `tools` 요청에 JSON 스키마를 붙이지 않고, 요청 기록의 base64 이미지는 길이만 남긴다.

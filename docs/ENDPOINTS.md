@@ -150,6 +150,7 @@ OpenAI 호환 API. 경로 `/llm/` 이하가 llmwrapper(요청 기록) → llama.
   - 모델 자체 한계는 1M. llama.cpp 는 `LLM_CTX` 를 슬롯 수로 나눠 쓴다
   - 프롬프트 캐시: 같은 앞부분(시스템 프롬프트·도구 정의·지난 대화)을 다시 보내면 앞부분을 가장 많이 공유하는 슬롯에 붙어 그 부분은 다시 계산하지 않는다 (llama.cpp 기본값 그대로)
   - 긴 입력은 읽는 데 시간이 든다: 10만 토큰 입력 ≈ 160초 (약 620 토큰/초), 출력은 약 55–90 토큰/초
+  - 시간 초과: nginx `/llm/` 과 llmwrapper(스트리밍 아님) 모두 **1,800초** (0.3.23, devlog 067). 줄 서서 기다리는 시간도 여기에 들어간다. 스트리밍은 llmwrapper 쪽 제한이 없고, 토큰 사이 간격만 1,800초 안이면 된다
 - **이미지 입력**: 된다 (`--mmproj`, devlog 066). OpenAI 방식 `{"type": "image_url", "image_url": {"url": "data:image/jpeg;base64,..."}}` 를 `content` 배열에 넣는다
   - 1600×1200 이미지 ≈ 1,900 토큰. 요청 본문은 32MB 까지 (nginx)
   - 요청 기록(`llmserver.db`)에는 base64 대신 `<N chars omitted>` 만 남는다

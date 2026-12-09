@@ -383,6 +383,8 @@ async def db_llm_init() -> None:
     await _llm_db.commit()
 
 
+LLM_UPSTREAM_TIMEOUT = float(os.environ.get("LLM_UPSTREAM_TIMEOUT", "1800"))  # non-stream, seconds
+
 # Image inputs (vision, devlog 066) arrive as base64 data URLs; the log keeps the text and only the
 # length of each image, so one picture can't push the prompt out of the LLM_LOG_MAX_BYTES budget.
 _DATA_URL = re.compile(r'(data:[\w/\\+.-]+;base64,)((?:[A-Za-z0-9+/=]|\\/){256,})')
@@ -1438,7 +1440,8 @@ if WRAPPER_ROLE == "llm":
             model = served
 
         if not stream:
-            async with httpx.AsyncClient(timeout=600) as client:
+            # 128K slots: queue wait + long prefill can pass 10 min (devlog 067); nginx /llm/ is 1800s too
+            async with httpx.AsyncClient(timeout=LLM_UPSTREAM_TIMEOUT) as client:
                 try:
                     r = await client.post(upstream_url, content=body, headers=upstream_headers)
                 except Exception as e:
