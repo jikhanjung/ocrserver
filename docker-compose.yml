@@ -12,7 +12,7 @@ services:
     restart: unless-stopped
 
   wrapper:
-    image: honestjung/ocrwrapper:0.3.23
+    image: honestjung/ocrwrapper:0.3.24
     environment:
       WRAPPER_ROLE: ocr
       VLLM_URL: http://nginx:80
@@ -26,8 +26,14 @@ services:
       FIGURES_HEARTBEAT_TIMEOUT: "${FIGURES_HEARTBEAT_TIMEOUT:-1800}"
       FIGURES_MAX_WORKERS: "${FIGURES_MAX_WORKERS:-0}"
       FIGURES_RESULT_TTL_DAYS: "${FIGURES_RESULT_TTL_DAYS:-365}"
+      # OCR 검토 /tasks/review (0.3.24, devlog 069): 작업 파일은 HDD, 백필은 claude -p 호출 N초에 한 번
+      REVIEW_DIR: /review
+      REVIEW_TTL_DAYS: "${REVIEW_TTL_DAYS:-7}"
+      REVIEW_BACKFILL_INTERVAL: "${REVIEW_BACKFILL_INTERVAL:-60}"
     volumes:
       - ./data:/data
+      # 호스트 워커는 /srv/ocrserver/review (→ 같은 디렉터리 symlink) 로 읽는다.
+      - /mnt/disk1/ocrserver/review:/review
       - ./docker-compose.yml:/etc/ocrserver-compose.yml:ro
       # 일일 백업(scripts/backup_db.sh → docker exec)용 — 호스트는 라이브 DB 를 열지 않는다.
       # /backup 이 원본과 같은 디스크면(/mnt/disk1 미마운트 상태로 컨테이너가 생성됨) backup_db.py 가 중단한다.
@@ -40,7 +46,7 @@ services:
   # /llm/* proxy + request/response logging (mode-llm.sh로 활성화)
   llmwrapper:
     profiles: [llm]
-    image: honestjung/ocrwrapper:0.3.23
+    image: honestjung/ocrwrapper:0.3.24
     environment:
       WRAPPER_ROLE: llm
       LLM_UPSTREAM: http://llm:8000

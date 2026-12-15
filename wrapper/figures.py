@@ -1,7 +1,9 @@
-"""Figure-split job API (P02, wrapper 0.3.0).
+"""Task API — figure-split jobs (P02, wrapper 0.3.0) and OCR review (P03, 0.3.24).
 
-Three job kinds — detect / link / panels — all executed by a host-side worker
-that runs the Codex CLI (gpt-6-astra). The wrapper is the only DB writer:
+Routes live under /tasks/… since 0.3.24; the /figures/… names stay as aliases.
+Kinds detect / link / panels are executed by a host-side worker that runs the
+Codex CLI (gpt-6-astra); kind review (review.py) runs in phases — screen (Qwen4
+on /llm), final and reread (claude -p) — on the same workers. The wrapper is the only DB writer:
 it accepts jobs, hands items to the worker over /internal/figures/*, stores
 results, and serves them back to clients. The wrapper never renders pages or
 calls the model for these jobs.
@@ -31,7 +33,20 @@ from fastapi.responses import HTMLResponse, Response
 
 router = APIRouter()
 
-KINDS = ("detect", "link", "panels")
+
+def _route(methods: list, path: str, **kw):
+    """Register a /figures… route under its /tasks… name as well (P03, 0.3.24):
+    /figures/x → /tasks/x, /api/figures → /api/tasks, /internal/figures/x →
+    /internal/tasks/x. The old names stay for PaperMeister's current callers."""
+    twin = path.replace("figures", "tasks", 1)
+
+    def deco(fn):
+        for pth in (path, twin):
+            router.add_api_route(pth, fn, methods=methods, **kw)
+        return fn
+    return deco
+
+KINDS = ("detect", "link", "panels", "review")
 ITEM_TERMINAL = ("done", "failed", "budget_exhausted", "cancelled")
 
 WORKER_TOKEN = os.getenv("FIGURES_WORKER_TOKEN", "")
@@ -49,6 +64,11 @@ MAX_ITEMS_PER_JOB = int(os.getenv("FIGURES_MAX_ITEMS_PER_JOB", "500"))
 # set through POST /figures/worker/limit is stored in figure_worker and wins;
 # this env is the default while none is stored. 0 = no limit.
 MAX_WORKERS = int(os.getenv("FIGURES_MAX_WORKERS", "0"))
+# Review backfill pace (P03): one claude -p call (final/reread item of a
+# priority=backfill job) per this many seconds over ALL workers; high/normal and
+# the Qwen screen are not paced. Changed at runtime via /tasks/worker/limit.
+REVIEW_BACKFILL_INTERVAL = int(os.getenv("REVIEW_BACKFILL_INTERVAL", "60"))
+PRIORITY_RANK = "CASE COALESCE({p}priority, 'normal') WHEN 'high' THEN 0 WHEN 'normal' THEN 1 ELSE 2 END"
 
 _db_getter = None
 _pdf_dir = "/data/pdfs"
@@ -178,6 +198,19 @@ async def db_init(db: aiosqlite.Connection) -> None:
         await db.execute("ALTER TABLE figure_worker ADD COLUMN max_workers INTEGER")
     if "min_interval_s" not in cols:  # 0.3.12
         await db.execute("ALTER TABLE figure_worker ADD COLUMN min_interval_s INTEGER")
+    # 0.3.24 (review): backfill pace, and a pause of the Claude engine alone so a
+    # Claude usage limit doesn't stop the codex figure work.
+    for col, typ in (("backfill_interval_s", "INTEGER"), ("claude_paused_reason", "TEXT"),
+                     ("claude_paused_at", "REAL")):
+        if col not in cols:
+            await db.execute(f"ALTER TABLE figure_worker ADD COLUMN {col} {typ}")
+    async with db.execute("PRAGMA table_info(figure_items)") as c:
+        icols = {r[1] for r in await c.fetchall()}
+    for col in ("phase", "priority"):  # 0.3.24 (review items)
+        if col not in icols:
+            await db.execute(f"ALTER TABLE figure_items ADD COLUMN {col} TEXT")
+    await db.execute("CREATE INDEX IF NOT EXISTS idx_fitems_review "
+                     "ON figure_items(kind, phase, status, priority, claimed_at)")
     await db.execute(
         "INSERT OR IGNORE INTO figure_worker (id, state) VALUES (1, 'unknown')")
     await db.commit()
@@ -232,6 +265,11 @@ def _max_workers(row: dict) -> int:
     return MAX_WORKERS if v is None else int(v)
 
 
+def _backfill_interval(row: dict) -> int:
+    v = row.get("backfill_interval_s")
+    return REVIEW_BACKFILL_INTERVAL if v is None else int(v)
+
+
 def _worker_public(row: dict, procs: list | None = None) -> dict:
     """Aggregate over worker processes. The pause lives on the global row and
     wins; otherwise running > sleeping > idle over the processes still alive."""
@@ -263,6 +301,9 @@ def _worker_public(row: dict, procs: list | None = None) -> dict:
                      "alive": _alive(p.get("last_seen"), interval)} for p in procs],
         "min_interval_s": interval,
         "max_workers": _max_workers(row),
+        "backfill_interval_s": _backfill_interval(row),
+        "claude_paused_reason": row.get("claude_paused_reason"),
+        "claude_paused_at": row.get("claude_paused_at"),
     }
 
 
@@ -456,6 +497,13 @@ async def pdf_upload(
     data = await file.read()
     if not data.startswith(b"%PDF"):
         raise HTTPException(status_code=400, detail="not a PDF")
+    file_hash, existed = await store_pdf(data)
+    return {"file_hash": file_hash, "existed": existed, "size": len(data),
+            "client_id": client_id or x_client_id}
+
+
+async def store_pdf(data: bytes) -> tuple:
+    """Keep a PDF under its sha256 (write-once). Returns (file_hash, existed)."""
     file_hash = await asyncio.to_thread(lambda: hashlib.sha256(data).hexdigest())
     path = _pdf_path(file_hash)
     existed = os.path.exists(path)
@@ -466,13 +514,12 @@ async def pdf_upload(
                 f.write(data)
             os.replace(tmp, path)
         await asyncio.to_thread(_write)
-    return {"file_hash": file_hash, "existed": existed, "size": len(data),
-            "client_id": client_id or x_client_id}
+    return file_hash, existed
 
 
 # ── workspace (client-uploaded page text) ─────────────────────────────────────
 
-@router.post("/figures/workspace", status_code=201)
+@_route(["POST"], "/figures/workspace", status_code=201)
 async def workspace_upload(payload: dict, x_client_id: str | None = Header(None)):
     file_hash = payload.get("file_hash")
     ocr_digest = payload.get("ocr_digest")
@@ -505,7 +552,7 @@ async def workspace_upload(payload: dict, x_client_id: str | None = Header(None)
     return {"file_hash": file_hash, "ocr_digest": ocr_digest, "pages": len(slim), "existed": existed}
 
 
-@router.api_route("/figures/workspace/{file_hash}/{ocr_digest}", methods=["GET", "HEAD"])
+@_route(["GET", "HEAD"], "/figures/workspace/{file_hash}/{ocr_digest}")
 async def workspace_head(file_hash: str, ocr_digest: str, request: Request):
     async with _db().execute(
         "SELECT page_count, created_at, client_id FROM figure_workspaces WHERE file_hash=? AND ocr_digest=?",
@@ -522,10 +569,12 @@ async def workspace_head(file_hash: str, ocr_digest: str, request: Request):
 
 # ── jobs ──────────────────────────────────────────────────────────────────────
 
-@router.post("/figures/{kind}", status_code=202)
+@_route(["POST"], "/figures/{kind}", status_code=202)
 async def submit_job(kind: str, payload: dict, x_client_id: str | None = Header(None)):
     if kind not in KINDS:
         raise HTTPException(status_code=404, detail=f"unknown kind {kind!r}; one of {KINDS}")
+    if kind == "review":
+        raise HTTPException(status_code=400, detail="review jobs: POST /tasks/review (multipart: file, ocr_json)")
     client_id = payload.get("client_id") or x_client_id
     file_hash = payload.get("file_hash")
     ocr_digest = payload.get("ocr_digest")
@@ -609,7 +658,7 @@ async def submit_job(kind: str, payload: dict, x_client_id: str | None = Header(
             "queued": len(items) - cached}
 
 
-@router.get("/figures/jobs")
+@_route(["GET"], "/figures/jobs")
 async def list_jobs(
     client_id: str | None = Query(None),
     kind: str | None = Query(None),
@@ -634,7 +683,7 @@ async def list_jobs(
     return {"items": rows, "worker": await _worker_view()}
 
 
-@router.get("/figures/{kind}/{job_id}")
+@_route(["GET"], "/figures/{kind}/{job_id}")
 async def get_job(kind: str, job_id: str):
     job = await _job_public(job_id)
     if not job or job["kind"] != kind:
@@ -642,7 +691,7 @@ async def get_job(kind: str, job_id: str):
     return job
 
 
-@router.post("/figures/{kind}/{job_id}/resume")
+@_route(["POST"], "/figures/{kind}/{job_id}/resume")
 async def resume_job(kind: str, job_id: str, retry_errors: bool = Query(False)):
     """Re-queue this job's failed / budget-exhausted items. Without
     retry_errors only items with attempts left are re-queued; with it the
@@ -665,7 +714,7 @@ async def resume_job(kind: str, job_id: str, retry_errors: bool = Query(False)):
     return {"job_id": job_id, "requeued": cur.rowcount}
 
 
-@router.post("/figures/{kind}/{job_id}/cancel")
+@_route(["POST"], "/figures/{kind}/{job_id}/cancel")
 async def cancel_job(kind: str, job_id: str):
     """Drop a job's queued items (status → cancelled). An item already running
     keeps running: the worker's next heartbeat gets 409 and it aborts the
@@ -684,16 +733,18 @@ async def cancel_job(kind: str, job_id: str):
     return {"job_id": job_id, "cancelled": cur.rowcount, "status": (await _job_public(job_id, with_items=False))["status"]}
 
 
-@router.post("/figures/worker/limit")
+@_route(["POST"], "/figures/worker/limit")
 async def worker_limit(payload: dict):
-    """Set how many workers may hold an item at once ({"max_workers": N}) and/or
-    the pause between calls per worker ({"min_interval_s": S}, 0.3.12). Only the
-    keys present change; null puts that one back to its env default
-    (FIGURES_MAX_WORKERS / FIGURES_MIN_INTERVAL). max_workers 0 = no limit.
+    """Set how many workers may hold an item at once ({"max_workers": N}), the
+    pause between calls per worker ({"min_interval_s": S}, 0.3.12) and/or the
+    review backfill pace ({"backfill_interval_s": S}, 0.3.24: one claude -p call
+    of a backfill job per S seconds over all workers). Only the keys present
+    change; null puts that one back to its env default (FIGURES_MAX_WORKERS /
+    FIGURES_MIN_INTERVAL / REVIEW_BACKFILL_INTERVAL). max_workers 0 = no limit.
     Lowering it does not stop running sessions; the extra workers finish their
     item and then get nothing from claim."""
     db = _db()
-    for key in ("max_workers", "min_interval_s"):
+    for key in ("max_workers", "min_interval_s", "backfill_interval_s"):
         if key not in payload:
             continue
         n = payload[key]
@@ -704,20 +755,22 @@ async def worker_limit(payload: dict):
     return await _worker_view()
 
 
-@router.post("/figures/worker/resume")
+@_route(["POST"], "/figures/worker/resume")
 async def worker_resume():
-    """Clear a fatal pause (login expired, usage limit). The operator fixes
-    the cause on the host first (e.g. `codex login`), then calls this."""
+    """Clear a fatal pause (login expired, usage limit) — the global one and the
+    Claude-only one (review final/reread). The operator fixes the cause on the
+    host first (e.g. `codex login`, `claude auth login`), then calls this."""
     db = _db()
     await db.execute(
-        "UPDATE figure_worker SET state='idle', paused_reason=NULL, paused_at=NULL WHERE id=1")
+        "UPDATE figure_worker SET state='idle', paused_reason=NULL, paused_at=NULL, "
+        "claude_paused_reason=NULL, claude_paused_at=NULL WHERE id=1")
     await db.commit()
     return await _worker_view()
 
 
 # ── dashboard summary ─────────────────────────────────────────────────────────
 
-@router.get("/api/figures")
+@_route(["GET"], "/api/figures")
 async def api_figures():
     db = _db()
     async with db.execute(
@@ -791,6 +844,9 @@ def _result_summary(kind: str, result: dict | None) -> dict:
         if kind == "detect":
             return {"figures": len(result.get("figures") or []), "dismiss": len(result.get("dismiss") or []),
                     "pages_consulted": len(result.get("pages_consulted") or [])}
+        if kind == "review":  # on_done stores this small summary; the phase file has the rest
+            return {k: result.get(k) for k in ("phase", "candidates", "to_final", "cached",
+                                               "verdicts", "reread", "cost_usd") if k in result}
     except Exception:
         pass
     return {}
@@ -806,10 +862,13 @@ def _request_summary(kind: str, req: dict | None) -> dict:
                 "reasons": req.get("reasons")}
     if kind == "panels":
         return {"page": req.get("page"), "entries": len(req.get("entries") or [])}
+    if kind == "review":
+        return {"phase": req.get("phase"), "idxs": len(req.get("idxs") or []) or None,
+                "profile": req.get("profile")}
     return {}
 
 
-@router.get("/api/figures/items")
+@_route(["GET"], "/api/figures/items")
 async def api_figure_items(
     status: str | None = Query(None, description="comma-separated"),
     kind: str | None = Query(None),
@@ -866,7 +925,7 @@ async def api_figure_items(
 _PAGE_CACHE: dict = {}
 
 
-@router.get("/figures", response_class=HTMLResponse)
+@_route(["GET"], "/figures", response_class=HTMLResponse)
 async def figures_page():
     if "html" not in _PAGE_CACHE:
         with open(os.path.join(os.path.dirname(__file__), "figures.html"), encoding="utf-8") as f:
@@ -891,7 +950,7 @@ async def _requeue_stale() -> int:
     return cur.rowcount
 
 
-@router.post("/internal/figures/worker/status")
+@_route(["POST"], "/internal/figures/worker/status")
 async def worker_status(payload: dict, x_worker_token: str | None = Header(None)):
     _auth(x_worker_token)
     state = payload.get("state")
@@ -921,7 +980,7 @@ async def worker_status(payload: dict, x_worker_token: str | None = Header(None)
     return await _worker_view()
 
 
-@router.post("/internal/figures/claim")
+@_route(["POST"], "/internal/figures/claim")
 async def claim(payload: dict, x_worker_token: str | None = Header(None)):
     """Hand the worker one queued item. Fair across clients: the client whose
     last completed item is oldest goes first (round robin by completion),
@@ -941,21 +1000,25 @@ async def claim(payload: dict, x_worker_token: str | None = Header(None)):
                 "min_interval_s": interval}
     # max_workers (0.3.11) is checked inside the claiming UPDATE itself: a
     # separate SELECT let several concurrent claims pass the check together
-    # (limit 5, 9 claimed at the 0.3.12 deploy).
+    # (limit 5, 9 claimed at the 0.3.12 deploy). The review gates (0.3.24) are
+    # checked the same way.
+    gate = {"claude_ok": 0 if row.get("claude_paused_reason") else 1,
+            "bf_before": now - _backfill_interval(row)}
     limit = _max_workers(row) or -1
     # Pick and mark in a loop: with several worker processes two claims can pick
     # the same item between the SELECT and the UPDATE (0.3.7, seen at the first
     # two-worker start). The UPDATE only wins while the item is still queued.
     for _ in range(8):
-        item = await _pick_queued()
+        item = await _pick_queued(gate)
         if item is None:
             break
         cur = await db.execute(
-            "UPDATE figure_items SET status='processing', attempts=attempts+1, claimed_by=?, "
-            "claimed_at=?, heartbeat_at=? WHERE item_id=? AND status='queued' AND (? < 0 OR ("
+            "UPDATE figure_items SET status='processing', attempts=attempts+1, claimed_by=:wid, "
+            "claimed_at=:now, heartbeat_at=:now WHERE item_id=:iid AND status='queued' AND "
+            + _eligible("") + " AND (:lim < 0 OR ("
             "  SELECT COUNT(DISTINCT claimed_by) FROM figure_items WHERE status='processing' "
-            "  AND claimed_by IS NOT NULL AND claimed_by != ?) < ?)",
-            (worker_id, now, now, item["item_id"], limit, worker_id, limit))
+            "  AND claimed_by IS NOT NULL AND claimed_by != :wid) < :lim)",
+            {"wid": worker_id, "now": now, "iid": item["item_id"], "lim": limit, **gate})
         if cur.rowcount:
             break
         item = None
@@ -968,28 +1031,53 @@ async def claim(payload: dict, x_worker_token: str | None = Header(None)):
     return _claim_payload(item) | {"worker": await _worker_view(), "min_interval_s": interval}
 
 
-async def _pick_queued() -> dict | None:
-    """Fair across clients: the client whose last completed item is oldest goes
-    first (round robin by completion), then the oldest job within that client."""
+def _eligible(p: str) -> str:
+    """SQL condition that a queued item may be claimed now (columns prefixed by
+    `p`; named params :claude_ok, :bf_before). Only review items are gated:
+      * screen (Qwen4 on /llm): one at a time — /llm has 2 slots and the other
+        one stays free for other clients;
+      * final / reread (claude -p): none while the Claude engine is paused, and a
+        priority=backfill one only when no backfill call was claimed in the last
+        backfill_interval_s (over all workers)."""
+    return (f"({p}kind != 'review' OR ("
+            f"({p}phase != 'screen' OR NOT EXISTS (SELECT 1 FROM figure_items s WHERE s.kind='review' "
+            f"AND s.phase='screen' AND s.status='processing')) "
+            f"AND ({p}phase = 'screen' OR (:claude_ok = 1 AND (COALESCE({p}priority, 'normal') != 'backfill' "
+            f"OR (SELECT COALESCE(MAX(b.claimed_at), 0) FROM figure_items b WHERE b.kind='review' "
+            f"AND b.phase IN ('final', 'reread') AND b.priority='backfill') <= :bf_before)))))")
+
+
+async def _pick_queued(gate: dict) -> dict | None:
+    """Highest priority first (high > normal > backfill; figure kinds count as
+    normal), skipping items the review gates hold back. Within a priority, fair
+    across clients: the client whose last completed item is oldest goes first
+    (round robin by completion), then the oldest job within that client."""
     db = _db()
+    elig = _eligible("i.")
+    rank = PRIORITY_RANK.format(p="i.")
+    async with db.execute(
+        f"SELECT MIN({rank}) FROM figure_items i WHERE i.status='queued' AND {elig}", gate) as c:
+        best = (await c.fetchone())[0]
+    if best is None:
+        return None
+    params = {**gate, "rank": best}
     async with db.execute(
         "SELECT i.client_id, MIN(j.submitted_at) AS first_sub, "
         "  (SELECT MAX(completed_at) FROM figure_items d WHERE d.client_id IS i.client_id "
         "   AND d.completed_at IS NOT NULL) AS last_done "
         "FROM figure_items i JOIN figure_jobs j ON j.job_id=i.job_id "
-        "WHERE i.status='queued' GROUP BY i.client_id "
-        "ORDER BY COALESCE(last_done, 0) ASC, first_sub ASC LIMIT 1"
+        f"WHERE i.status='queued' AND {rank} = :rank AND {elig} GROUP BY i.client_id "
+        "ORDER BY COALESCE(last_done, 0) ASC, first_sub ASC LIMIT 1", params
     ) as c:
         pick = await c.fetchone()
     if not pick:
         return None
-    client_id = pick[0]
     async with db.execute(
         "SELECT i.*, j.kind AS job_kind, j.prompt_json, j.options_json, j.prompt_version "
         "FROM figure_items i JOIN figure_jobs j ON j.job_id=i.job_id "
-        "WHERE i.status='queued' AND i.client_id IS ? "
+        f"WHERE i.status='queued' AND i.client_id IS :cid AND {rank} = :rank AND {elig} "
         "ORDER BY j.submitted_at ASC, i.rowid ASC LIMIT 1",
-        (client_id,),
+        {**params, "cid": pick[0]},
     ) as c:
         item = await c.fetchone()
     return dict(item) if item else None
@@ -1007,6 +1095,8 @@ def _claim_payload(item: dict) -> dict:
             "ocr_digest": item["ocr_digest"],
             "attempt": item["attempts"] + 1,
             "max_attempts": MAX_ATTEMPTS,
+            "phase": item.get("phase"),
+            "priority": item.get("priority"),
             "request": json.loads(item["request_json"]),
             "prompt": json.loads(item["prompt_json"]),
             "options": json.loads(item["options_json"] or "{}"),
@@ -1016,7 +1106,7 @@ def _claim_payload(item: dict) -> dict:
     }
 
 
-@router.get("/internal/figures/workspace/{file_hash}/{ocr_digest}")
+@_route(["GET"], "/internal/figures/workspace/{file_hash}/{ocr_digest}")
 async def internal_workspace(file_hash: str, ocr_digest: str,
                              x_worker_token: str | None = Header(None)):
     _auth(x_worker_token)
@@ -1031,7 +1121,7 @@ async def internal_workspace(file_hash: str, ocr_digest: str,
             "pages": json.loads(row[1])}
 
 
-@router.post("/internal/figures/items/{item_id}/heartbeat")
+@_route(["POST"], "/internal/figures/items/{item_id}/heartbeat")
 async def item_heartbeat(item_id: str, x_worker_token: str | None = Header(None)):
     _auth(x_worker_token)
     db = _db()
@@ -1053,7 +1143,7 @@ async def item_heartbeat(item_id: str, x_worker_token: str | None = Header(None)
     return {"ok": True}
 
 
-@router.post("/internal/figures/items/{item_id}/release")
+@_route(["POST"], "/internal/figures/items/{item_id}/release")
 async def item_release(item_id: str, payload: dict | None = None,
                        x_worker_token: str | None = Header(None)):
     """Worker is shutting down mid-session (systemctl stop/restart): put the
@@ -1077,7 +1167,7 @@ async def item_release(item_id: str, payload: dict | None = None,
     return {"item_id": item_id, "status": "queued"}
 
 
-@router.post("/internal/figures/items/{item_id}/result")
+@_route(["POST"], "/internal/figures/items/{item_id}/result")
 async def item_result(item_id: str, payload: dict, x_worker_token: str | None = Header(None)):
     """Worker reports one finished attempt.
 
@@ -1086,7 +1176,12 @@ async def item_result(item_id: str, payload: dict, x_worker_token: str | None = 
       failed           this attempt failed; re-queued while attempts < max
       budget_exhausted session hit the time/turn cap — terminal, distinct from failed
       fatal            login expired / CLI missing / usage limit: NOT an attempt.
-                       Item goes back to the queue, worker is marked paused.
+                       Item goes back to the queue, worker is marked paused —
+                       with engine "claude" (review final/reread, 0.3.24) only
+                       the Claude items pause; codex figure work goes on.
+    Review items (0.3.24): a done result is handed to review.on_done (writes the
+    phase file, adds follow-up items); once a review job has nothing pending,
+    review.maybe_finalize builds its corrected OCR JSON.
     """
     _auth(x_worker_token)
     status = payload.get("status")
@@ -1111,8 +1206,22 @@ async def item_result(item_id: str, payload: dict, x_worker_token: str | None = 
     elapsed = payload.get("elapsed_s")
     if status == "done" and not isinstance(result, dict):
         raise HTTPException(status_code=400, detail="done needs a result object")
+    if item["kind"] == "review" and status == "done":
+        import review  # late: review imports this module
+        try:
+            result = await review.on_done(item, result)
+        except ValueError as e:  # malformed phase result: count it as a failed attempt
+            status, error = "failed", f"bad review result: {e}"
 
-    if status == "fatal":
+    if status == "fatal" and payload.get("engine") == "claude":
+        await db.execute(
+            "UPDATE figure_items SET status='queued', attempts=MAX(0, attempts-1), claimed_by=NULL, "
+            "error=? WHERE item_id=?", (error, item_id))
+        await db.execute(
+            "UPDATE figure_worker SET claude_paused_reason=?, claude_paused_at=COALESCE(claude_paused_at, ?), "
+            "last_seen=? WHERE id=1", (error or "claude fatal", now, now))
+        call_status = "fatal"
+    elif status == "fatal":
         await db.execute(
             "UPDATE figure_items SET status='queued', attempts=MAX(0, attempts-1), claimed_by=NULL, "
             "error=? WHERE item_id=?", (error, item_id))
@@ -1153,6 +1262,9 @@ async def item_result(item_id: str, payload: dict, x_worker_token: str | None = 
     await _refresh_job_status(item["job_id"])
     if status != "fatal":
         await db.execute("UPDATE figure_worker SET last_seen=? WHERE id=1", (now,))
+    if item["kind"] == "review" and status != "fatal":
+        import review
+        await review.maybe_finalize(item["job_id"])
     await db.commit()
     async with db.execute("SELECT status, attempts FROM figure_items WHERE item_id=?", (item_id,)) as c:
         st = await c.fetchone()

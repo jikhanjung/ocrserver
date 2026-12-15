@@ -1,4 +1,24 @@
-# HANDOFF — 2026-12-09 (wrapper 0.3.23 /llm 1,800초 · LLM 2×128K·이미지 · wrapper 0.3.22 도구 요청 제외 · 0.3.21 참고문헌 스키마 상·하한 · 0.3.20 응답 모델명 · LLM → llama.cpp Qwen4-35B-A3B · wrapper 0.3.19 JSON 스키마 · 0.3.18 동시 처리 수 자동 · LLM_GPU 선택 · 0.3.17 pypdfium2 · codex 한도 75% 정책)
+# HANDOFF — 2026-12-15 (wrapper 0.3.24 OCR 검토 /tasks/review · /figures → /tasks · wrapper 0.3.23 /llm 1,800초 · LLM 2×128K·이미지 · 0.3.22 도구 요청 제외 · 0.3.21 참고문헌 스키마 상·하한 · LLM → llama.cpp Qwen4-35B-A3B)
+
+> **🟢 12-15 wrapper 0.3.24 — OCR 검토 (devlog 069, PaperMeister P03)**
+> - **방금 한 작업**:
+>   - `POST /tasks/review`·`GET /tasks/review/{job_id}` 를 추가했다 (`wrapper/review.py`, 규칙은 `wrapper/review_rules.py`).
+>     - 처리: Qwen4 1차 거르기 → Opus `claude -p` 20건씩 → REREAD 5건씩.
+>     - 판정 캐시 `review_verdicts`, profile `default`/`paleo`.
+>     - 백필 간격 `backfill_interval_s`(60), Claude 만 멈추는 정지.
+>   - `/figures…` 경로를 모두 `/tasks…` 로도 받는다 (옛 이름은 별칭). nginx 두 설정에 `location /tasks`.
+>   - `llm_requests.client_id` 를 추가했다 (1차 거르기는 `ocrserver-review`).
+>   - 12-15 03:04 UTC 에 wrapper·llmwrapper 를 재생성했다 (이미지 `ff41c43b…`). nginx 는 llm 설정 그대로 reload.
+>   - 작업 파일: `/mnt/disk1/ocrserver/review` (`/srv/ocrserver/review` symlink).
+> - **현재 상태**:
+>   - 계약은 `docs/WRAPPER_API.md` "OCR 검토 API".
+>   - PaperMeister 쪽(서버·데스크톱 연결)은 pm - paleoserver 세션이 구현한다.
+>   - Opus 는 호스트 `claude` 로그인(사용자 개인 claude.ai 계정)을 쓴다.
+> - **곧 해야 할 작업**:
+>   - **워커 0.3.24 반영 (sudo)**: `sudo cp scripts/figures_worker.py wrapper/review_rules.py /srv/ocrserver/scripts/ && sudo systemctl restart 'ocrserver-figures-worker@*'`.
+>     그 전까지 라이브 워커는 0.3.12 라 review 항목을 처리하지 못한다 (없는 kind 로 실패).
+>   - 하루 상한 (P03 열린 것).
+>   - 실제 백필이 시작되면 Claude 사용량과 `/llm` 점유를 확인.
 
 > **🟢 12-09 wrapper 0.3.23 (devlog 067)**: `/llm/` 시간 초과 600 → 1,800초 (nginx `proxy_read_timeout`, llmwrapper `LLM_UPSTREAM_TIMEOUT`). Hub push 12-09, digest `b5d27de3…`.
 

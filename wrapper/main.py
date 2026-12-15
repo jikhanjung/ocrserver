@@ -15,6 +15,7 @@ import httpx
 import pypdfium2 as pdfium
 import yaml
 import figures
+import review
 import llm_schemas
 from version import VERSION
 from fastapi import BackgroundTasks, FastAPI, File, Form, Header, HTTPException, Query, Request, UploadFile
@@ -380,6 +381,10 @@ async def db_llm_init() -> None:
         );
         CREATE INDEX IF NOT EXISTS idx_llm_submitted ON llm_requests(submitted_at);
     """)
+    # 0.3.24: who asked (X-Client-ID), so e.g. the OCR review screen's share can be counted.
+    async with _llm_db.execute("PRAGMA table_info(llm_requests)") as c:
+        if "client_id" not in {r[1] for r in await c.fetchall()}:
+            await _llm_db.execute("ALTER TABLE llm_requests ADD COLUMN client_id TEXT")
     await _llm_db.commit()
 
 
@@ -409,17 +414,18 @@ async def db_llm_insert(
     request_json: str, response_text: str,
     prompt_tokens: int | None, completion_tokens: int | None, total_tokens: int | None,
     latency_ms: int, http_status: int, status: str,
-    error: str | None, streamed: int,
+    error: str | None, streamed: int, client_id: str | None = None,
 ) -> None:
     await _llm_db.execute(
         "INSERT INTO llm_requests "
         "(submitted_at, completed_at, model, endpoint, client_ip, request_json, response_text, "
-        " prompt_tokens, completion_tokens, total_tokens, latency_ms, http_status, status, error, streamed) "
-        "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+        " prompt_tokens, completion_tokens, total_tokens, latency_ms, http_status, status, error, streamed, "
+        " client_id) "
+        "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
         (submitted_at, completed_at, model, endpoint, client_ip,
          _truncate(request_json), _truncate(response_text),
          prompt_tokens, completion_tokens, total_tokens,
-         latency_ms, http_status, status, error, streamed),
+         latency_ms, http_status, status, error, streamed, (client_id or None) and client_id[:128]),
     )
     await _llm_db.commit()
 
@@ -495,6 +501,9 @@ async def lifespan(app: FastAPI):
     # Figure-split job tables + old-result cleanup (wrapper 0.3.0, P02).
     figures.configure(lambda: _db, PDF_DIR)
     await figures.db_init(_db)
+    await review.db_init(_db)  # OCR review verdict cache (0.3.24, P03)
+    os.makedirs(review.REVIEW_DIR, exist_ok=True)
+    review_task = asyncio.create_task(review.cleanup_loop())
     try:
         swept = await figures.cleanup(_db)
         if swept["jobs"] or swept["workspaces"]:
@@ -522,6 +531,7 @@ async def lifespan(app: FastAPI):
             _llm_db_ro = None
     yield
     conc_task.cancel()
+    review_task.cancel()
     await _db.close()
     if _metrics_db is not None:
         await _metrics_db.close()
@@ -541,7 +551,9 @@ async def _no_store_api(request, call_next):
 
 
 if WRAPPER_ROLE == "ocr":
-    # /pdfs, /figures/*, /api/figures, /internal/figures/* — figure-split jobs
+    # /tasks/review (OCR review, 0.3.24) before figures' generic /tasks/{kind}.
+    app.include_router(review.router)
+    # /pdfs, /tasks/* (= /figures/*), /api/tasks, /internal/tasks/* — task jobs
     # executed by the host worker (scripts/figures_worker.py). See figures.py.
     app.include_router(figures.router)
 
@@ -1396,6 +1408,7 @@ if WRAPPER_ROLE == "llm":
         upstream_url = f"{LLM_UPSTREAM.rstrip('/')}/v1/{path}"
         endpoint = f"/v1/{path}"
         client_ip = request.client.host if request.client else ""
+        client_id = request.headers.get("x-client-id")
         method = request.method
 
         # GET (e.g. /v1/models): simple passthrough, not logged.
@@ -1447,7 +1460,7 @@ if WRAPPER_ROLE == "llm":
                 except Exception as e:
                     await db_llm_insert(
                         submitted_at=submitted_at, completed_at=time.time(),
-                        model=model, endpoint=endpoint, client_ip=client_ip,
+                        model=model, endpoint=endpoint, client_ip=client_ip, client_id=client_id,
                         request_json=req_text, response_text="",
                         prompt_tokens=None, completion_tokens=None, total_tokens=None,
                         latency_ms=int((time.time() - submitted_at) * 1000),
@@ -1470,7 +1483,7 @@ if WRAPPER_ROLE == "llm":
                 content = r.text
             await db_llm_insert(
                 submitted_at=submitted_at, completed_at=time.time(),
-                model=model, endpoint=endpoint, client_ip=client_ip,
+                model=model, endpoint=endpoint, client_ip=client_ip, client_id=client_id,
                 request_json=req_text, response_text=content,
                 prompt_tokens=usage.get("prompt_tokens"),
                 completion_tokens=usage.get("completion_tokens"),
@@ -1544,7 +1557,7 @@ if WRAPPER_ROLE == "llm":
                     status = "error"
                 _log_llm_safe(dict(
                     submitted_at=submitted_at, completed_at=time.time(),
-                    model=model, endpoint=endpoint, client_ip=client_ip,
+                    model=model, endpoint=endpoint, client_ip=client_ip, client_id=client_id,
                     request_json=req_text,
                     response_text="".join(accumulated),
                     prompt_tokens=usage.get("prompt_tokens"),

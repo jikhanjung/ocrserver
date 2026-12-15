@@ -14,6 +14,14 @@ process (advertised by the wrapper, D8). Several processes may run at once
 FIGURES_WORKER_ID); they share the workspace dir under a per-paper file lock. Never touches SQLite. Never reads the wrapper's OCR rows —
 workspace text comes from what the client uploaded (P02 §3.3).
 
+Review items (wrapper 0.3.24, PaperMeister P03, devlog 069) run without codex:
+    screen   candidates (review_rules.py) → cached verdicts skipped → each crop to
+             Qwen4 on /llm (vision, temperature 0), one request at a time
+    final    ≤20 candidates → one `claude -p --model opus` call (Read tool only)
+    reread   ≤5 candidates on the whole page → one `claude -p` call
+review_rules.py must sit next to this script (deploy copies wrapper/review_rules.py);
+the wrapper sends its rules version and a mismatch fails the item.
+
 Outcomes reported to the wrapper (see wrapper/figures.py item_result):
     done              response parsed + passes the request's JSON schema
     failed            CLI error / unparsable / schema violation  → wrapper re-queues while attempts remain
@@ -31,10 +39,16 @@ Env (systemd unit loads /srv/ocrserver/.env):
     FIGURES_PAGE_DPI       default 100  full-page renders in the workspace
     FIGURES_TARGET_DPI     default 150  target page with the hint box (detect)
     FIGURES_MAX_LONG_PX    default 4000 cap for the panels crop
+    REVIEW_DIR             default /srv/ocrserver/review  (wrapper's /review: input.json, screen.json)
+    CLAUDE_BIN             default ~/.local/bin/claude (systemd PATH has no ~/.local/bin)
+    REVIEW_LLM_URL         default $WRAPPER_URL/llm/v1/chat/completions
+    REVIEW_CLAUDE_TIMEOUT  default 1800  seconds per claude -p call
 """
 import contextlib
 import fcntl
 import html
+import base64
+import io
 import json
 import os
 import re
@@ -50,7 +64,7 @@ import pypdfium2 as pdfium
 import requests
 from PIL import Image, ImageDraw
 
-VERSION = "0.3.12"
+VERSION = "0.3.24"
 WRAPPER_URL = os.getenv("WRAPPER_URL", "http://127.0.0.1:8080").rstrip("/")
 TOKEN = os.getenv("FIGURES_WORKER_TOKEN", "")
 PDF_DIR = os.getenv("PDF_DIR", "/srv/ocrserver/data/pdfs")
@@ -70,6 +84,17 @@ WS_TTL_DAYS = int(os.getenv("FIGURES_WORKSPACE_TTL_DAYS", "7"))
 # stalls seen 2026-09-17), kill and retry instead of burning the whole session cap.
 IDLE_TIMEOUT = int(os.getenv("FIGURES_IDLE_TIMEOUT", "1800"))
 WORKER_ID = os.getenv("FIGURES_WORKER_ID", socket.gethostname())
+REVIEW_DIR = os.getenv("REVIEW_DIR", "/srv/ocrserver/review")
+CLAUDE_BIN = os.getenv("CLAUDE_BIN", os.path.expanduser("~/.local/bin/claude"))
+REVIEW_LLM_URL = os.getenv("REVIEW_LLM_URL", WRAPPER_URL + "/llm/v1/chat/completions")
+REVIEW_CLAUDE_TIMEOUT = int(os.getenv("REVIEW_CLAUDE_TIMEOUT", "1800"))
+REVIEW_DPI = 200          # pilot geometry (PaperMeister P02/P03)
+REVIEW_LONG_PX = 1568
+REVIEW_CLIENT_ID = "ocrserver-review"
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))                          # live: scripts/
+sys.path.insert(1, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "wrapper"))  # dev tree
+import review_rules as RR  # noqa: E402
 # per process: two workers must not read each other's pacing
 NEXT_CALL_FILE = os.path.join(WS_DIR, f".next_call_at.{WORKER_ID}")
 DEFAULT_MODEL = "gpt-6-astra"
@@ -111,6 +136,7 @@ class Heartbeat(threading.Thread):
     def __init__(self, item_id: str):
         super().__init__(daemon=True)
         self.item_id, self._ev = item_id, threading.Event()
+        self.cancelled = False  # review screen loop checks this between requests
 
     def run(self):
         while not self._ev.wait(60):
@@ -120,6 +146,7 @@ class Heartbeat(threading.Thread):
                 log(f"heartbeat failed: {e}")
                 if "cancelled" in str(e):
                     # client cancelled the job: stop paying for this session
+                    self.cancelled = True
                     p = _current_proc
                     if p is not None and p.poll() is None:
                         log("  item cancelled by client — killing codex session")
@@ -540,6 +567,239 @@ def schema_errors(value, schema: dict, path: str = "$") -> list:
     return errs[:10]
 
 
+# ── review (P03) ──────────────────────────────────────────────────────────────
+
+CLAUDE_FATAL = ("usage limit", "rate limit", "limit reached", "not logged in", "please run /login",
+                "invalid api key", "oauth token", "credit balance", "authentication", "unauthorized")
+_claude_login_ok_until = 0.0
+
+
+def check_claude_login() -> str | None:
+    """`claude auth status` (JSON), cached for 10 min on success."""
+    global _claude_login_ok_until
+    if time.time() < _claude_login_ok_until:
+        return None
+    if not os.path.exists(CLAUDE_BIN) and not shutil.which(CLAUDE_BIN):
+        return f"Claude CLI not found ({CLAUDE_BIN})"
+    code, out, err = _run([CLAUDE_BIN, "auth", "status"], None, 60)
+    if code is None:
+        return None
+    try:
+        ok = bool(json.loads(out or "{}").get("loggedIn"))
+    except Exception:
+        ok = False
+    if not ok:
+        return "Claude login required: " + _strip_noise((out or "") + (err or "")).strip()[:200]
+    _claude_login_ok_until = time.time() + 600
+    return None
+
+
+def review_page_image(doc, page: int) -> Image.Image:
+    return render(doc[page], REVIEW_DPI / 72)
+
+
+def review_crop(img: Image.Image, c: dict) -> Image.Image:
+    """Pilot geometry (cand2.py): the OCR block whole if ≤1,100 px tall at 200 dpi,
+    else a ±450 px band around the word's estimated line; 12 px margin; long side
+    ≤1,568 px. No bbox (pre-layout OCR): the whole page."""
+    W, H = img.size
+    if not c.get("bbox"):
+        crop = img
+    else:
+        x0, y0, x1, y1 = c["bbox"]
+        bx0, bx1, by0, by1 = x0 * W / 1000, x1 * W / 1000, y0 * H / 1000, y1 * H / 1000
+        if (by1 - by0) > 1100:
+            cy = by0 + (c.get("frac") or 0) * (by1 - by0)
+            by0, by1 = max(by0, cy - 450), min(by1, cy + 450)
+        crop = img.crop((int(max(0, bx0 - 12)), int(max(0, by0 - 12)),
+                         int(min(W, bx1 + 12)), int(min(H, by1 + 12))))
+    if max(crop.size) > REVIEW_LONG_PX:
+        k = REVIEW_LONG_PX / max(crop.size)
+        crop = crop.resize((max(1, int(crop.width * k)), max(1, int(crop.height * k))))
+    return crop
+
+
+def review_page_small(img: Image.Image) -> Image.Image:
+    k = REVIEW_LONG_PX / max(img.size)
+    return img.resize((int(img.width * k), int(img.height * k))) if k < 1 else img
+
+
+def qwen_screen(png: bytes, c: dict) -> tuple:
+    """(verdict, read, served model) from Qwen4 on /llm — the pilot's request with
+    temperature 0 (P03: 0.7 was less stable and worse)."""
+    body = {
+        "model": RR.SCREEN_MODEL,
+        "messages": [{"role": "user", "content": [
+            {"type": "image_url", "image_url": {"url": "data:image/png;base64," + base64.b64encode(png).decode()}},
+            {"type": "text", "text": RR.screen_text(c)}]}],
+        "chat_template_kwargs": {"enable_thinking": False},
+        "temperature": 0, "top_p": 0.8, "top_k": 20, "min_p": 0, "presence_penalty": 1.5,
+        "max_tokens": 200, "response_format": {"type": "json_object"},
+    }
+    r = requests.post(REVIEW_LLM_URL, json=body, headers={"X-Client-ID": REVIEW_CLIENT_ID}, timeout=900)
+    if r.status_code >= 400:
+        raise RuntimeError(f"/llm {r.status_code}: {r.text[:200]}")
+    out = r.json()
+    msg = out["choices"][0]["message"].get("content") or ""
+    m = re.search(r"\{.*\}", msg, re.S)
+    v = json.loads(m.group()) if m else {}
+    return str(v.get("verdict") or ""), str(v.get("read") or ""), out.get("model")
+
+
+def _png(img: Image.Image) -> bytes:
+    buf = io.BytesIO()
+    img.save(buf, "PNG")
+    return buf.getvalue()
+
+
+def review_screen(item: dict, profile: dict, pdf_path: str, jdir: str, hb) -> dict:
+    with open(os.path.join(jdir, "input.json"), encoding="utf-8") as f:
+        data = json.load(f)
+    t0 = time.monotonic()
+    cands = RR.find_candidates(data["pages"], item["file_hash"], profile)
+    cached = {}
+    if cands:
+        cached = api("POST", "/internal/tasks/review/lookup",
+                     json={"keys": [c["key"] for c in cands]}, timeout=120).get("verdicts") or {}
+    model, asked = None, 0
+    with open_pdf(pdf_path) as doc:
+        n_pages = len(doc)
+        page_img = (None, None)
+        for c in cands:
+            if c["key"] in cached:
+                c["cached"] = cached[c["key"]]
+                continue
+            c["cached"] = None
+            if _stop or hb.cancelled:
+                return {"status": "release" if _stop else "failed", "error": "stopped during screen"}
+            if c["page"] >= n_pages:
+                c["screen"], c["screen_read"] = "NOT_VISIBLE", ""
+                continue
+            if page_img[0] != c["page"]:
+                page_img = (c["page"], review_page_image(doc, c["page"]))
+            png = _png(review_crop(page_img[1], c))
+            for attempt in range(3):
+                try:
+                    c["screen"], c["screen_read"], model = qwen_screen(png, c)
+                    break
+                except Exception as e:
+                    if attempt == 2:
+                        return {"status": "failed", "error": f"qwen screen: {type(e).__name__}: {e}"[:300],
+                                "elapsed_s": round(time.monotonic() - t0, 1)}
+                    time.sleep(10)
+            asked += 1
+    return {"status": "done", "elapsed_s": round(time.monotonic() - t0, 1), "model": model,
+            "usage": {"screen_requests": asked, "cached": len(cached)},
+            "result": {"phase": "screen", "candidates": cands, "models": {"screen": model},
+                       "stats": {"candidates": len(cands), "asked": asked, "cached": len(cached)}}}
+
+
+def run_claude(prompt: str, cwd: str, timeout: int) -> dict:
+    """One headless call: Read tool only, no MCP servers, no settings files (no
+    hooks/plugins of the login user), no saved session."""
+    cmd = [CLAUDE_BIN, "-p", "--model", RR.FINAL_MODEL, "--output-format", "json",
+           "--tools", "Read", "--allowedTools", "Read", "--strict-mcp-config",
+           "--no-session-persistence", "--disable-slash-commands", "--setting-sources", ""]
+    t0 = time.monotonic()
+    code, out, err = _run(cmd, cwd, timeout, stdin=prompt, track=True)
+    info = {"code": code, "elapsed": round(time.monotonic() - t0, 1), "stdout": out or "", "stderr": err or ""}
+    try:
+        info["json"] = json.loads(out or "")
+    except Exception:
+        info["json"] = None
+    return info
+
+
+def review_judge(item: dict, phase: str, pdf_path: str, jdir: str, work: str) -> dict:
+    req = item["request"]
+    with open(os.path.join(jdir, "screen.json"), encoding="utf-8") as f:
+        by = {c["idx"]: c for c in json.load(f)["candidates"]}
+    cands = [by[i] for i in req.get("idxs") or [] if i in by]
+    if not cands:
+        return {"status": "failed", "error": "no candidates for this batch"}
+    reason = check_claude_login()
+    if reason:
+        return {"status": "fatal", "engine": "claude", "error": reason}
+    paths = {}
+    with open_pdf(pdf_path) as doc:
+        n_pages = len(doc)
+        for c in sorted(cands, key=lambda c: c["page"]):
+            if c["page"] >= n_pages:
+                continue
+            if phase == "final":
+                p = os.path.join(work, f"c{c['idx']:04d}.png")
+                if not os.path.exists(p):
+                    review_crop(review_page_image(doc, c["page"]), c).save(p)
+            else:
+                p = os.path.join(work, f"p{c['page']:04d}.png")
+                if not os.path.exists(p):
+                    review_page_small(review_page_image(doc, c["page"])).save(p)
+            paths[c["idx"]] = p
+    cands = [c for c in cands if c["idx"] in paths]
+    head = RR.FINAL_PROMPT if phase == "final" else RR.REREAD_PROMPT
+    prompt = RR.judge_text(head, cands, lambda c: paths[c["idx"]])
+    with open(os.path.join(work, f"{item['key']}.prompt.txt"), "w") as f:
+        f.write(prompt)
+    info = run_claude(prompt, work, REVIEW_CLAUDE_TIMEOUT)
+    if _stop:
+        return {"status": "release", "error": "worker shutdown during claude call"}
+    o = info["json"] or {}
+    cost = o.get("total_cost_usd")
+    model = next(iter(o.get("modelUsage") or {}), None) or RR.FINAL_MODEL
+    base = {"elapsed_s": info["elapsed"], "model": model,
+            "usage": {"cost_usd": cost, **(o.get("usage") or {})} if o else None}
+    if info["code"] is None:
+        return {"status": "failed", "error": f"claude timed out after {REVIEW_CLAUDE_TIMEOUT}s", **base}
+    text = str(o.get("result") or "")
+    if info["code"] or o.get("is_error") or not o:
+        blob = (text + "\n" + info["stderr"]).lower()
+        fatal = next((m for m in CLAUDE_FATAL if m in blob), None)
+        if fatal:
+            return {"status": "fatal", "engine": "claude", "error": f"claude: {fatal} — {text[:200]}", **base}
+        return {"status": "failed", "error": f"claude exit {info['code']}: {(text or info['stderr'])[:200]}", **base}
+    m = re.search(r"\[.*\]", text, re.S)
+    try:
+        arr = json.loads(m.group()) if m else None
+    except Exception:
+        arr = None
+    want = {c["idx"] for c in cands}
+    verdicts = [{"idx": v["i"], "verdict": str(v.get("verdict") or ""), "read": str(v.get("read") or "")}
+                for v in (arr or []) if isinstance(v, dict) and v.get("i") in want]
+    got = {v["idx"] for v in verdicts}
+    # P03: a broken answer is retried once; after that the missing ones stay unjudged.
+    if (not verdicts or got != want) and item.get("attempt", 1) < 2:
+        return {"status": "failed", "error": f"claude answer covered {len(got)}/{len(want)} items", **base}
+    return {"status": "done", **base,
+            "result": {"phase": phase, "verdicts": verdicts, "cost_usd": cost, "model": model,
+                       "missing": sorted(want - got)}}
+
+
+def process_review(item: dict, pdf_path: str) -> dict:
+    req = item["request"]
+    phase = req.get("phase")
+    profile = RR.resolve_profile(req.get("profile"))
+    mine = RR.review_version(profile) if profile else None
+    if mine is None or mine != req.get("review_version"):
+        return {"status": "failed",
+                "error": f"review rules mismatch: wrapper {req.get('review_version')} vs worker {mine} "
+                         f"— copy wrapper/review_rules.py next to figures_worker.py"}
+    jdir = os.path.join(REVIEW_DIR, item["job_id"])
+    if not os.path.exists(os.path.join(jdir, "input.json")):
+        return {"status": "failed", "error": f"review input missing: {jdir}"}
+    work = os.path.join(WS_DIR, item["file_hash"], "review", item["job_id"])
+    os.makedirs(work, exist_ok=True)
+    hb = Heartbeat(item["item_id"])
+    hb.start()
+    try:
+        if phase == "screen":
+            return review_screen(item, profile, pdf_path, jdir, hb)
+        if phase in ("final", "reread"):
+            return review_judge(item, phase, pdf_path, jdir, work)
+        return {"status": "failed", "error": f"unknown review phase {phase!r}"}
+    finally:
+        hb.stop()
+
+
 # ── one item ──────────────────────────────────────────────────────────────────
 
 def build_prompt(instructions: str, payload: dict) -> str:
@@ -560,6 +820,9 @@ def process(item: dict) -> dict:
     if not os.path.exists(pdf_path):
         return {"status": "failed", "error": f"pdf_missing: {pdf_path}"}
     attempt = item.get("attempt", 1)
+
+    if kind == "review":
+        return process_review(item, pdf_path)
 
     reason = check_login()
     if reason:
@@ -722,6 +985,10 @@ def main() -> int:
             log(f"result post failed: {e}")
         if res["status"] == "fatal":
             _sleep(POLL_INTERVAL, "idle")
+        elif item["kind"] == "review":
+            # min_interval_s paces codex sessions; review is paced at claim time
+            # (backfill_interval_s, one screen at a time), so poll again right away.
+            _sleep(2)
         else:
             _sleep(interval)
     set_status("idle")
