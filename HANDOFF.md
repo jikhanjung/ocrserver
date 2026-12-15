@@ -15,8 +15,8 @@
 >   - PaperMeister 쪽(서버·데스크톱 연결)은 pm - paleoserver 세션이 구현한다.
 >   - Opus 는 호스트 `claude` 로그인(사용자 개인 claude.ai 계정)을 쓴다.
 > - **곧 해야 할 작업**:
->   - **워커 0.3.24 반영 (sudo)**: `sudo cp scripts/figures_worker.py wrapper/review_rules.py /srv/ocrserver/scripts/ && sudo systemctl restart 'ocrserver-figures-worker@*'`.
->     그 전까지 라이브 워커는 0.3.12 라 review 항목을 처리하지 못한다 (없는 kind 로 실패).
+>   - (12-15 03:07 UTC 완료) 워커 10개 0.3.24. 라이브 스모크(9쪽 paleo high): applied 2·kept 2, $0.056, 약 15초.
+>     워커 갱신은 `sudo cp scripts/figures_worker.py wrapper/review_rules.py /srv/ocrserver/scripts/` + `sudo systemctl restart ocrserver-figures-worker@{1..10}.service` (`'@*'` 글롭은 이번에 재시작이 안 됐다).
 >   - 하루 상한 (P03 열린 것).
 >   - 실제 백필이 시작되면 Claude 사용량과 `/llm` 점유를 확인.
 
