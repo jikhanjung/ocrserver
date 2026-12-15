@@ -47,6 +47,7 @@ Env (systemd unit loads /srv/ocrserver/.env):
 """
 import contextlib
 import fcntl
+import hashlib
 import html
 import base64
 import io
@@ -65,7 +66,7 @@ import pypdfium2 as pdfium
 import requests
 from PIL import Image, ImageDraw
 
-VERSION = "0.3.25"
+VERSION = "0.3.26"
 WRAPPER_URL = os.getenv("WRAPPER_URL", "http://127.0.0.1:8080").rstrip("/")
 TOKEN = os.getenv("FIGURES_WORKER_TOKEN", "")
 PDF_DIR = os.getenv("PDF_DIR", "/srv/ocrserver/data/pdfs")
@@ -675,27 +676,53 @@ def qwen_taxa(text: str) -> list:
 
 
 def find_taxon_candidates(pages: list, item: dict, profile: dict, exclude: set, hb) -> tuple:
-    """(candidates, stats) of the taxon_dict signal, or raises."""
+    """(candidates, stats) of the taxon_dict signal, or raises. Answers are kept per
+    page text under WS_DIR/<file_hash>/review_taxa/ (0.3.26): a re-review of the
+    same document asks Qwen only for pages whose text changed."""
     index = taxon_index(profile["taxa"])
-    names, t0, asked = {}, time.monotonic(), 0
+    cache_dir = os.path.join(WS_DIR, item["file_hash"], "review_taxa")
+    os.makedirs(cache_dir, exist_ok=True)
+    names, t0, asked, reused = {}, time.monotonic(), 0, 0
     for pi, pg in enumerate(pages):
         k = RR.page_field(pg)
         if not k or len(pg[k]) < RR.TAXA_MIN_CHARS:
             continue
+        text = RR.page_plain(pg[k])
+        key = hashlib.sha256(f"{RR.TAXA_VERSION}\n{RR.TAXA_PROMPT}{text}".encode()).hexdigest()[:32]
+        path = os.path.join(cache_dir, key + ".json")
+        try:
+            with open(path, encoding="utf-8") as f:
+                names[pi] = json.load(f)
+            reused += 1
+            continue
+        except (OSError, ValueError):
+            pass
         if _stop or hb.cancelled:
             raise InterruptedError
         for attempt in range(3):
             try:
-                names[pi] = qwen_taxa(RR.page_plain(pg[k]))
+                names[pi] = qwen_taxa(text)
                 break
             except Exception as e:
                 if attempt == 2:
                     raise RuntimeError(f"qwen taxa p{pg.get('page', pi)}: {type(e).__name__}: {e}")
                 time.sleep(10)
+        with open(path + ".part", "w", encoding="utf-8") as f:
+            json.dump(names[pi], f, ensure_ascii=False)
+        os.replace(path + ".part", path)
         asked += 1
+        llm_pause(item)
     cands = RR.taxon_candidates(pages, names, index, item["file_hash"], profile, exclude)
-    return cands, {"taxa_pages": asked, "taxa_names": sum(len(v) for v in names.values()),
+    return cands, {"taxa_pages": asked, "taxa_reused": reused, "taxa_names": sum(len(v) for v in names.values()),
                    "taxa_s": round(time.monotonic() - t0, 1), "taxon_dict": len(cands)}
+
+
+def llm_pause(item: dict) -> None:
+    """Backfill screens leave /llm room between requests (backfill_screen_pause_s, 0.3.26)."""
+    p = item.get("_llm_pause") or 0
+    end = time.monotonic() + p
+    while not _stop and time.monotonic() < end:
+        time.sleep(min(0.5, end - time.monotonic()))
 
 
 def _png(img: Image.Image) -> bytes:
@@ -744,6 +771,7 @@ def review_screen(item: dict, profile: dict, pdf_path: str, jdir: str, hb) -> di
             for attempt in range(3):
                 try:
                     c["screen"], c["screen_read"], model = qwen_screen(png, c)
+                    llm_pause(item)
                     break
                 except Exception as e:
                     if attempt == 2:
@@ -1032,6 +1060,8 @@ def main() -> int:
             _sleep(POLL_INTERVAL, "idle")
             continue
         log(f"claim {item['kind']} {item['key']} job={item['job_id'][:8]} attempt={item['attempt']} client={item['client_id']}")
+        if item.get("priority") == "backfill":
+            item["_llm_pause"] = float((c.get("worker") or {}).get("backfill_screen_pause_s") or 0)
         set_status("running")
         try:
             res = process(item)

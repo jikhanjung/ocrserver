@@ -1,4 +1,8 @@
-# HANDOFF — 2026-12-15 (wrapper 0.3.25 검토 학명 사전 신호 · 0.3.24 OCR 검토 /tasks/review · /figures → /tasks · wrapper 0.3.23 /llm 1,800초 · LLM 2×128K·이미지 · 0.3.22 도구 요청 제외 · 0.3.21 참고문헌 스키마 상·하한 · LLM → llama.cpp Qwen4-35B-A3B)
+# HANDOFF — 2026-12-15 (wrapper 0.3.26 백필 /llm 쉼·학명 추출 재사용 · 0.3.25 검토 학명 사전 신호 · 0.3.24 OCR 검토 /tasks/review · /figures → /tasks · wrapper 0.3.23 /llm 1,800초 · LLM 2×128K·이미지 · 0.3.22 도구 요청 제외 · 0.3.21 참고문헌 스키마 상·하한 · LLM → llama.cpp Qwen4-35B-A3B)
+
+> **🟢 12-15 wrapper·워커 0.3.26 (devlog 071)**: 백필 검토의 1차 거르기는 Qwen 요청마다 뒤에 `backfill_screen_pause_s`(1초)를 쉰다
+> (`/tasks/worker/limit` 로 변경). 학명 추출 답은 `figure_ws/<file_hash>/review_taxa/` 에 쪽 텍스트 해시로 남겨 다시 쓴다.
+> 05:2x UTC 배포: wrapper·llmwrapper·워커 10개 0.3.26.
 
 > **🟢 12-15 wrapper·워커 0.3.25 — 검토 `taxon_dict` 신호 (devlog 070)**
 > - **방금 한 작업**:

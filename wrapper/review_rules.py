@@ -244,6 +244,7 @@ Answer with one JSON object: {"genus": [...], "species": [...], "higher": [...]}
 
 OCR TEXT:
 """
+TAXA_VERSION = "t1"           # bump with TAXA_PROMPT or the model: the worker keeps answers per page text
 TAXA_MIN_CHARS = 200          # pages shorter than this are not asked
 TAXA_NEAR = 0.75              # closest snapshot name must be at least this similar
 TAXA_FORCE_RATIO = 0.92       # …and from this on Opus judges even if the screen says "ocr"

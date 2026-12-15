@@ -68,6 +68,9 @@ MAX_WORKERS = int(os.getenv("FIGURES_MAX_WORKERS", "0"))
 # priority=backfill job) per this many seconds over ALL workers; high/normal and
 # the Qwen screen are not paced. Changed at runtime via /tasks/worker/limit.
 REVIEW_BACKFILL_INTERVAL = int(os.getenv("REVIEW_BACKFILL_INTERVAL", "60"))
+# Pause between Qwen requests (taxa + screen) of a priority=backfill review
+# screen (0.3.26): keeps the backfill from holding an /llm slot all the time.
+REVIEW_BACKFILL_SCREEN_PAUSE = float(os.getenv("REVIEW_BACKFILL_SCREEN_PAUSE", "1.0"))
 PRIORITY_RANK = "CASE COALESCE({p}priority, 'normal') WHEN 'high' THEN 0 WHEN 'normal' THEN 1 ELSE 2 END"
 
 _db_getter = None
@@ -201,7 +204,7 @@ async def db_init(db: aiosqlite.Connection) -> None:
     # 0.3.24 (review): backfill pace, and a pause of the Claude engine alone so a
     # Claude usage limit doesn't stop the codex figure work.
     for col, typ in (("backfill_interval_s", "INTEGER"), ("claude_paused_reason", "TEXT"),
-                     ("claude_paused_at", "REAL")):
+                     ("claude_paused_at", "REAL"), ("backfill_screen_pause_s", "REAL")):
         if col not in cols:
             await db.execute(f"ALTER TABLE figure_worker ADD COLUMN {col} {typ}")
     async with db.execute("PRAGMA table_info(figure_items)") as c:
@@ -270,6 +273,11 @@ def _backfill_interval(row: dict) -> int:
     return REVIEW_BACKFILL_INTERVAL if v is None else int(v)
 
 
+def _backfill_screen_pause(row: dict) -> float:
+    v = row.get("backfill_screen_pause_s")
+    return REVIEW_BACKFILL_SCREEN_PAUSE if v is None else float(v)
+
+
 def _worker_public(row: dict, procs: list | None = None) -> dict:
     """Aggregate over worker processes. The pause lives on the global row and
     wins; otherwise running > sleeping > idle over the processes still alive."""
@@ -302,6 +310,7 @@ def _worker_public(row: dict, procs: list | None = None) -> dict:
         "min_interval_s": interval,
         "max_workers": _max_workers(row),
         "backfill_interval_s": _backfill_interval(row),
+        "backfill_screen_pause_s": _backfill_screen_pause(row),
         "claude_paused_reason": row.get("claude_paused_reason"),
         "claude_paused_at": row.get("claude_paused_at"),
     }
@@ -738,18 +747,21 @@ async def worker_limit(payload: dict):
     """Set how many workers may hold an item at once ({"max_workers": N}), the
     pause between calls per worker ({"min_interval_s": S}, 0.3.12) and/or the
     review backfill pace ({"backfill_interval_s": S}, 0.3.24: one claude -p call
-    of a backfill job per S seconds over all workers). Only the keys present
-    change; null puts that one back to its env default (FIGURES_MAX_WORKERS /
-    FIGURES_MIN_INTERVAL / REVIEW_BACKFILL_INTERVAL). max_workers 0 = no limit.
+    of a backfill job per S seconds over all workers) and/or the pause between
+    Qwen requests of a backfill screen ({"backfill_screen_pause_s": S}, 0.3.26).
+    Only the keys present change; null puts that one back to its env default
+    (FIGURES_MAX_WORKERS / FIGURES_MIN_INTERVAL / REVIEW_BACKFILL_INTERVAL /
+    REVIEW_BACKFILL_SCREEN_PAUSE). max_workers 0 = no limit.
     Lowering it does not stop running sessions; the extra workers finish their
     item and then get nothing from claim."""
     db = _db()
-    for key in ("max_workers", "min_interval_s", "backfill_interval_s"):
+    for key in ("max_workers", "min_interval_s", "backfill_interval_s", "backfill_screen_pause_s"):
         if key not in payload:
             continue
         n = payload[key]
-        if n is not None and (not isinstance(n, int) or isinstance(n, bool) or n < 0):
-            raise HTTPException(status_code=400, detail=f"{key} must be a non-negative integer or null")
+        num = (int, float) if key == "backfill_screen_pause_s" else int
+        if n is not None and (not isinstance(n, num) or isinstance(n, bool) or n < 0):
+            raise HTTPException(status_code=400, detail=f"{key} must be a non-negative number or null")
         await db.execute(f"UPDATE figure_worker SET {key}=? WHERE id=1", (n,))
     await db.commit()
     return await _worker_view()

@@ -12,7 +12,7 @@ services:
     restart: unless-stopped
 
   wrapper:
-    image: honestjung/ocrwrapper:0.3.25
+    image: honestjung/ocrwrapper:0.3.26
     environment:
       WRAPPER_ROLE: ocr
       VLLM_URL: http://nginx:80
@@ -30,6 +30,7 @@ services:
       REVIEW_DIR: /review
       REVIEW_TTL_DAYS: "${REVIEW_TTL_DAYS:-7}"
       REVIEW_BACKFILL_INTERVAL: "${REVIEW_BACKFILL_INTERVAL:-60}"
+      REVIEW_BACKFILL_SCREEN_PAUSE: "${REVIEW_BACKFILL_SCREEN_PAUSE:-1.0}"  # backfill 1차 거르기의 /llm 요청 사이 쉼(초), 0.3.26
     volumes:
       - ./data:/data
       # 호스트 워커는 /srv/ocrserver/review (→ 같은 디렉터리 symlink) 로 읽는다.
@@ -46,7 +47,7 @@ services:
   # /llm/* proxy + request/response logging (mode-llm.sh로 활성화)
   llmwrapper:
     profiles: [llm]
-    image: honestjung/ocrwrapper:0.3.25
+    image: honestjung/ocrwrapper:0.3.26
     environment:
       WRAPPER_ROLE: llm
       LLM_UPSTREAM: http://llm:8000
