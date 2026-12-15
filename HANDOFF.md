@@ -1,4 +1,20 @@
-# HANDOFF — 2026-12-15 (wrapper 0.3.24 OCR 검토 /tasks/review · /figures → /tasks · wrapper 0.3.23 /llm 1,800초 · LLM 2×128K·이미지 · 0.3.22 도구 요청 제외 · 0.3.21 참고문헌 스키마 상·하한 · LLM → llama.cpp Qwen4-35B-A3B)
+# HANDOFF — 2026-12-15 (wrapper 0.3.25 검토 학명 사전 신호 · 0.3.24 OCR 검토 /tasks/review · /figures → /tasks · wrapper 0.3.23 /llm 1,800초 · LLM 2×128K·이미지 · 0.3.22 도구 요청 제외 · 0.3.21 참고문헌 스키마 상·하한 · LLM → llama.cpp Qwen4-35B-A3B)
+
+> **🟢 12-15 wrapper·워커 0.3.25 — 검토 `taxon_dict` 신호 (devlog 070)**
+> - **방금 한 작업**:
+>   - `paleo` profile 에 후보 신호를 하나 더했다.
+>     - 워커가 쪽마다 Qwen4 로 학명을 뽑고, SCODA 스냅샷에 없지만 닮은 이름이 있으면 후보로 삼는다.
+>     - 판정은 문서당 한 번. 고치면 같은 단어의 다른 자리에도 넣는다 (`same_as`).
+>   - `review_version` 은 `j1/f2/default@1+paleo@1/scoda-20261215`. 판정 캐시 키는 그대로라 기존 판정을 다시 쓴다.
+>   - 배포: 04:5x UTC 에 wrapper·llmwrapper 재생성, 워커 10개 0.3.25 (사용자 sudo).
+> - **현재 상태**:
+>   - 스냅샷 `/srv/ocrserver/review_taxa/scoda-20261215.txt` (29,431개 이름, repo 밖).
+>     다시 만들 때는 `scripts/review_taxa_snapshot.py`. 새 이름을 쓰면 `review_rules.PROFILES["paleo"]["taxa"]` 도 바꾼다.
+>   - 파일럿: 후보 348개를 전부 Opus 로 → 고침 132.
+>   - 17쪽 lichid 논문 시험: 고침 46 + 퍼뜨림 34, API 환산 $1.07.
+> - **곧 해야 할 작업**:
+>   - 사전에도 없고 닮은 이름도 없는 깨진 학명을 이미지에서 받아 적는 판정.
+>   - 하루 상한 (P03 열린 것).
 
 > **🟢 12-15 wrapper 0.3.24 — OCR 검토 (devlog 069, PaperMeister P03)**
 > - **방금 한 작업**:

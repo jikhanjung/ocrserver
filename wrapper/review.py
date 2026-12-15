@@ -283,6 +283,34 @@ async def maybe_finalize(job_id: str) -> None:
                      (f"{cnt['unjudged']} unjudged" if cnt["unjudged"] else None, job_id))
 
 
+def _propagate(pages: list, out_items: list) -> list:
+    """taxon_dict (0.3.25): a word is judged once per document (its first
+    occurrence); an applied verdict also covers every other occurrence of the
+    same word in text blocks. One item per occurrence (same_as = index of the
+    judged item) so each can be reverted by its own new_offset."""
+    extra = []
+    words = None
+    for i, (c, it) in enumerate(out_items):
+        if c.get("signal") != "taxon_dict" or it["status"] != "applied":
+            continue
+        if words is None:
+            words = {pi: R.ocr_words(pg[R.page_field(pg)]) for pi, pg in enumerate(pages) if R.page_field(pg)}
+        for pi, ws in words.items():
+            seen = 0
+            for w, off, _ in ws:
+                if w != c["old"]:
+                    continue
+                seen += 1
+                if pi == c["page_index"] and off == c["offset"]:
+                    continue
+                c2 = {**c, "page_index": pi, "field": R.page_field(pages[pi]), "offset": off,
+                      "page": pages[pi].get("page", pi), "n": seen}
+                it2 = {**it, "page": c2["page"], "offset": off, "n": seen, "bbox": None,
+                       "new_offset": None, "same_as": i}
+                extra.append((c2, it2))
+    return extra
+
+
 def _finalize_files(job_id: str, file_hash: str, opts: dict, items: list) -> dict:
     d = _dir(job_id)
     screen_path = os.path.join(d, "screen.json")
@@ -330,7 +358,7 @@ def _finalize_files(job_id: str, file_hash: str, opts: dict, items: list) -> dic
               "screen": screen_v, "screen_read": screen_read,
               "final": (last or {}).get("verdict"), "final_read": (last or {}).get("read"),
               "reread": reread, "label": lab or None, "new": new, "new_offset": None,
-              "status": status, "cached": bool(cached)}
+              "status": status, "cached": bool(cached), "same_as": None}
         out_items.append((c, it))
         if not cached and status != "unjudged":
             cache_rows.append({"key": c["key"], "page": c["page"], "old": c["old"], "cand": c["cand"],
@@ -338,8 +366,9 @@ def _finalize_files(job_id: str, file_hash: str, opts: dict, items: list) -> dic
                                "detail": {"screen": screen_v, "screen_read": screen_read,
                                           "final": it["final"], "final_read": it["final_read"],
                                           "reread": reread}})
+    data = _read_json(os.path.join(d, "input.json"))
+    out_items += _propagate(data["pages"], out_items)
     if opts.get("apply"):
-        data = _read_json(os.path.join(d, "input.json"))
         by_page: dict = {}
         for c, it in out_items:
             if it["status"] == "applied":
@@ -355,9 +384,11 @@ def _finalize_files(job_id: str, file_hash: str, opts: dict, items: list) -> dic
                 else:
                     it["new_offset"] = where[c["offset"]]
     items_out = [it for _, it in out_items]
-    counts = {"candidates": len(items_out), "cached": sum(it["cached"] for it in items_out)}
+    judged = [it for it in items_out if it["same_as"] is None]
+    counts = {"candidates": len(judged), "cached": sum(it["cached"] for it in judged)}
     for st in ("applied", "kept", "unreadable", "unjudged", "stale"):
-        counts[st] = sum(1 for it in items_out if it["status"] == st)
+        counts[st] = sum(1 for it in judged if it["status"] == st)
+    counts["propagated"] = sum(1 for it in items_out if it["same_as"] is not None and it["status"] == "applied")
     review = {"review_version": opts.get("review_version"), "profile": opts.get("profile"),
               "models": {"screen": (screen.get("models") or {}).get("screen"), "final": final_model},
               "cost_usd": round(cost, 4), "counts": counts, "items": items_out,

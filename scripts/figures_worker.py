@@ -43,6 +43,7 @@ Env (systemd unit loads /srv/ocrserver/.env):
     CLAUDE_BIN             default ~/.local/bin/claude (systemd PATH has no ~/.local/bin)
     REVIEW_LLM_URL         default $WRAPPER_URL/llm/v1/chat/completions
     REVIEW_CLAUDE_TIMEOUT  default 1800  seconds per claude -p call
+    REVIEW_TAXA_DIR        default /srv/ocrserver/review_taxa  (<taxa>.txt snapshots, scripts/review_taxa_snapshot.py)
 """
 import contextlib
 import fcntl
@@ -64,7 +65,7 @@ import pypdfium2 as pdfium
 import requests
 from PIL import Image, ImageDraw
 
-VERSION = "0.3.24"
+VERSION = "0.3.25"
 WRAPPER_URL = os.getenv("WRAPPER_URL", "http://127.0.0.1:8080").rstrip("/")
 TOKEN = os.getenv("FIGURES_WORKER_TOKEN", "")
 PDF_DIR = os.getenv("PDF_DIR", "/srv/ocrserver/data/pdfs")
@@ -88,6 +89,7 @@ REVIEW_DIR = os.getenv("REVIEW_DIR", "/srv/ocrserver/review")
 CLAUDE_BIN = os.getenv("CLAUDE_BIN", os.path.expanduser("~/.local/bin/claude"))
 REVIEW_LLM_URL = os.getenv("REVIEW_LLM_URL", WRAPPER_URL + "/llm/v1/chat/completions")
 REVIEW_CLAUDE_TIMEOUT = int(os.getenv("REVIEW_CLAUDE_TIMEOUT", "1800"))
+REVIEW_TAXA_DIR = os.getenv("REVIEW_TAXA_DIR", "/srv/ocrserver/review_taxa")
 REVIEW_DPI = 200          # pilot geometry (PaperMeister P02/P03)
 REVIEW_LONG_PX = 1568
 REVIEW_CLIENT_ID = "ocrserver-review"
@@ -646,6 +648,56 @@ def qwen_screen(png: bytes, c: dict) -> tuple:
     return str(v.get("verdict") or ""), str(v.get("read") or ""), out.get("model")
 
 
+_taxa_cache: dict = {}
+
+
+def taxon_index(name: str):
+    if name not in _taxa_cache:
+        _taxa_cache[name] = RR.TaxonIndex.load(os.path.join(REVIEW_TAXA_DIR, name + ".txt"))
+    return _taxa_cache[name]
+
+
+def qwen_taxa(text: str) -> list:
+    """Words used as scientific names on one page (Qwen4, text only, temperature 0)."""
+    body = {
+        "model": RR.SCREEN_MODEL,
+        "messages": [{"role": "user", "content": RR.TAXA_PROMPT + text}],
+        "chat_template_kwargs": {"enable_thinking": False},
+        "temperature": 0, "top_p": 0.8, "top_k": 20, "min_p": 0, "presence_penalty": 1.5,
+        "max_tokens": 4000, "response_format": {"type": "json_object"},
+    }
+    r = requests.post(REVIEW_LLM_URL, json=body, headers={"X-Client-ID": REVIEW_CLIENT_ID}, timeout=900)
+    if r.status_code >= 400:
+        raise RuntimeError(f"/llm {r.status_code}: {r.text[:200]}")
+    msg = r.json()["choices"][0]["message"].get("content") or ""
+    m = re.search(r"\{.*\}", msg, re.S)
+    return RR.taxa_words(json.loads(m.group()) if m else {})
+
+
+def find_taxon_candidates(pages: list, item: dict, profile: dict, exclude: set, hb) -> tuple:
+    """(candidates, stats) of the taxon_dict signal, or raises."""
+    index = taxon_index(profile["taxa"])
+    names, t0, asked = {}, time.monotonic(), 0
+    for pi, pg in enumerate(pages):
+        k = RR.page_field(pg)
+        if not k or len(pg[k]) < RR.TAXA_MIN_CHARS:
+            continue
+        if _stop or hb.cancelled:
+            raise InterruptedError
+        for attempt in range(3):
+            try:
+                names[pi] = qwen_taxa(RR.page_plain(pg[k]))
+                break
+            except Exception as e:
+                if attempt == 2:
+                    raise RuntimeError(f"qwen taxa p{pg.get('page', pi)}: {type(e).__name__}: {e}")
+                time.sleep(10)
+        asked += 1
+    cands = RR.taxon_candidates(pages, names, index, item["file_hash"], profile, exclude)
+    return cands, {"taxa_pages": asked, "taxa_names": sum(len(v) for v in names.values()),
+                   "taxa_s": round(time.monotonic() - t0, 1), "taxon_dict": len(cands)}
+
+
 def _png(img: Image.Image) -> bytes:
     buf = io.BytesIO()
     img.save(buf, "PNG")
@@ -657,6 +709,17 @@ def review_screen(item: dict, profile: dict, pdf_path: str, jdir: str, hb) -> di
         data = json.load(f)
     t0 = time.monotonic()
     cands = RR.find_candidates(data["pages"], item["file_hash"], profile)
+    tstats = {}
+    if profile.get("taxa"):
+        try:
+            extra, tstats = find_taxon_candidates(data["pages"], item, profile, {c["old"] for c in cands}, hb)
+        except InterruptedError:
+            return {"status": "release" if _stop else "failed", "error": "stopped during taxa"}
+        except FileNotFoundError as e:
+            return {"status": "failed", "error": f"taxon snapshot missing: {e}"}
+        except Exception as e:
+            return {"status": "failed", "error": str(e)[:300], "elapsed_s": round(time.monotonic() - t0, 1)}
+        cands = RR.renumber(cands + extra)
     cached = {}
     if cands:
         cached = api("POST", "/internal/tasks/review/lookup",
@@ -689,9 +752,9 @@ def review_screen(item: dict, profile: dict, pdf_path: str, jdir: str, hb) -> di
                     time.sleep(10)
             asked += 1
     return {"status": "done", "elapsed_s": round(time.monotonic() - t0, 1), "model": model,
-            "usage": {"screen_requests": asked, "cached": len(cached)},
+            "usage": {"screen_requests": asked, "cached": len(cached), **tstats},
             "result": {"phase": "screen", "candidates": cands, "models": {"screen": model},
-                       "stats": {"candidates": len(cands), "asked": asked, "cached": len(cached)}}}
+                       "stats": {"candidates": len(cands), "asked": asked, "cached": len(cached), **tstats}}}
 
 
 def run_claude(prompt: str, cwd: str, timeout: int) -> dict:

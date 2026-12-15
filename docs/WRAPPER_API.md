@@ -573,7 +573,7 @@ OCR 결과에서 **같은 문서 안 다른 곳과 어긋나는 단어**(오인�
 응답 `200`:
 
 ```json
-{"job_id": "…", "status": "queued", "review_version": "j1/f1/default@1+paleo@1"}
+{"job_id": "…", "status": "queued", "review_version": "j1/f2/default@1+paleo@1/scoda-20261215"}
 ```
 
 - `status: "deferred"` + `retry_after`(초): Claude 엔진이 멈춰 있을 때(사용량 한도·로그인). 잡은 **받아서 큐에 둔다** —
@@ -583,10 +583,14 @@ OCR 결과에서 **같은 문서 안 다른 곳과 어긋나는 단어**(오인�
 - 400: `file` 이 PDF 아님 / `ocr_json` 없음·JSON 아님·`pages` 비었음·`page` 가 0 이상 정수 아님·중복 / 모르는 `priority`·`profile`.
 - 업로드 상한: nginx 500 MB, 필드당 `REVIEW_MAX_UPLOAD_MB`(512).
 
-**`review_version`** = `<judge_version>/<filter_version>/<profile id>` (지금 `j1/f1/default@1` 또는 `j1/f1/default@1+paleo@1`).
+**`review_version`** = `<judge_version>/<filter_version>/<profile id>[/<taxa snapshot>]`
+(0.3.25: `j1/f2/default@1` 또는 `j1/f2/default@1+paleo@1/scoda-20261215`; 0.3.24 는 `j1/f1/…`).
 - `judge_version`(`j1`): 1차 거르기·Opus 의 모델·온도·프롬프트·받아 적기 정리 규칙. 바뀌면 캐시를 새로 쌓는다.
 - `filter_version`(`f1`): 후보 찾기·어형 거르개. 이것만 바뀌면 기존 판정을 그대로 재사용한다.
 - profile id: profile 과 그 기반 profile 의 버전 (`paleo` 는 `default` 위에 얹힌다). 나중에 profile 을 세분해도 같은 모양.
+  판정 쪽 규칙(`needs_opus`)이 바뀔 때만 올린다 — 캐시 키에 들어간다.
+- taxa snapshot (0.3.25, `paleo`): `taxon_dict` 후보가 대조하는 학명 목록의 이름(SCODA 스냅샷). 후보 쪽이라 캐시 키에는
+  넣지 않는다 — 스냅샷이 바뀌어도 같은 후보의 판정은 재사용된다.
 
 **판정 캐시(후보 단위)**: 키 = (`pdf_sha256`, `page`, `old`, `cand`, `n`, `judge_version`, profile id) — `n` 은 그 쪽에서
 `old` 가 몇 번째로 나오는지(1부터). 판정은 "그 PDF 그 쪽에 인쇄된 단어"에 대한 답이라 OCR JSON 이 달라도(키 순서·공백·
@@ -597,14 +601,15 @@ OCR 결과에서 **같은 문서 안 다른 곳과 어긋나는 단어**(오인�
 ```json
 {
   "job_id": "…", "status": "queued|processing|deferred|done|failed|cancelled|expired",
-  "error": "", "review_version": "j1/f1/default@1+paleo@1",
+  "error": "", "review_version": "j1/f2/default@1+paleo@1/scoda-20261215",
   "submitted_at": 1797…, "completed_at": 1797…,
   "progress": {"done": 2},
   "review": {
-    "review_version": "j1/f1/default@1+paleo@1", "profile": "paleo",
+    "review_version": "j1/f2/default@1+paleo@1/scoda-20261215", "profile": "paleo",
     "models": {"screen": "Qwen4-35B-A3B-Q4_K_M", "final": "claude-opus-5-5"},
     "cost_usd": 0.0572,
-    "counts": {"candidates": 4, "cached": 0, "applied": 2, "kept": 2, "unreadable": 0, "unjudged": 0, "stale": 0},
+    "counts": {"candidates": 4, "cached": 0, "applied": 2, "kept": 2, "unreadable": 0, "unjudged": 0, "stale": 0,
+               "propagated": 0},
     "items": [
       {"page": 5, "offset": 2021, "n": 1, "bbox": [102, 330, 488, 612],
        "old": "EEFFELLITHUS", "cand": "Eiffellithus", "signal": "consistency",
@@ -612,7 +617,7 @@ OCR 결과에서 **같은 문서 안 다른 곳과 어긋나는 단어**(오인�
        "screen": "B", "screen_read": "Eiffellithus",
        "final": "B", "final_read": "Eiffellithus", "reread": false,
        "label": "cand", "new": "Eiffellithus", "new_offset": 2021,
-       "status": "applied", "cached": false}
+       "status": "applied", "cached": false, "same_as": null}
     ],
     "job_id": "…", "completed_at": 1797…
   },
@@ -627,7 +632,22 @@ OCR 결과에서 **같은 문서 안 다른 곳과 어긋나는 단어**(오인�
 - `expired`: 끝났지만 작업 파일이 지워졌다(`REVIEW_TTL_DAYS`, 기본 7일). 다시 제출하면 판정 캐시로 빨리 끝난다.
 - `failed`: 1차 거르기가 3번 실패 등 — `error` 에 이유. 일부 Opus 묶음만 실패한 경우는 `done` 이고 그 항목들이 `unjudged`.
 - `cost_usd`: Opus(`claude -p` 의 `total_cost_usd`) 몫만, 캐시에서 온 판정은 0. Qwen4 는 로컬이라 0.
-- `counts.cached`: 판정 캐시에서 온 후보 수.
+- `counts`: 판정한 후보(= `same_as` 가 `null` 인 항목) 기준. `cached` 는 그중 판정 캐시에서 온 수,
+  `propagated` 는 아래 `taxon_dict` 퍼뜨리기로 더 고친 자리 수 (0.3.25).
+
+**후보 신호 (`signal`)**
+
+- `consistency` (모든 profile): 문서 안에 한 번만 나오는 7자 이상 단어 ↔ 같은 문서에 3번 이상 나오는 닮은 단어
+  (첫 글자 같음, 길이 차 ≤ 2, 유사도 ≥ 0.85), 어형 변화끼리는 제외.
+- `taxon_dict` (0.3.25, profile 에 taxa 스냅샷이 있을 때 — 지금 `paleo`): Qwen4 가 쪽마다(텍스트만, 200자 이상인 쪽)
+  학명으로 쓰인 단어를 뽑는다. 그중 스냅샷에 없는데 스냅샷 이름과 닮은(유사도 ≥ 0.75, 길이 차 ≤ 3) 속·상위 분류군 이름이
+  후보가 되고, `cand` 는 그 스냅샷 이름이다. 빼는 것: 소문자로 시작, `-id`/`-ids`/`-ans` 같은 비공식 꼴, 바로 뒤에
+  연도(저자명), 스냅샷 이름의 어형 변화, 이미 `consistency` 후보인 단어. 표(`Table`)·그림 블록 안은 보지 않는다.
+  - **문서당 한 번 판정**: 같은 단어는 처음 나온 자리 하나만 후보로 판정한다. `applied` 면 문서의 다른 자리(같은 단어,
+    텍스트 블록 안)에도 같은 교정을 넣고, 자리마다 항목을 하나씩 더한다 — `same_as` = 판정한 항목의 `items` 안 위치,
+    `bbox` 는 `null`, 판정 필드는 판정한 항목과 같다. 되돌리기는 항목마다 `new_offset` 으로.
+  - `needs_opus` 는 이 신호에서는 "스냅샷 이름이 같은 문서에 나옴 또는 유사도 ≥ 0.92" 이다 (학명은 거의 다 이탤릭이라
+    `<i>`·학명 어미 규칙은 쓰지 않는다).
 
 **항목 필드**
 
