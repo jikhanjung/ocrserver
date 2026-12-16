@@ -183,10 +183,17 @@ Job 상태와 전체 결과(pages 포함)를 반환한다.
   "page": 0,
   "markdown": "...",
   "duration_ms": 28413,
-  "status": "ok"
+  "status": "ok",
+  "truncated": false,
+  "temperature": 0.0,
+  "backend": "local",
+  "model": "chandra-ocr-2"
 }
 ```
 
+- `truncated` (0.3.30): `true` 면 세 번 읽어도 끝까지 읽지 못했거나 글이 많이 빠진 쪽이다. `status` 는 `ok` 이고 `markdown` 은 가장 많이 읽은 결과다. `null` 이면 0.3.30 전에 읽어 모르는 쪽
+- `temperature` (0.3.30): 저장된 결과를 읽은 온도. 0 에서 잘리거나 되풀이하면 0.3, 그다음 1.0 으로 다시 읽는다 (devlog 075)
+- `backend`, `model` (0.3.31): 이 쪽을 읽은 서버 이름과 모델 표시. 로컬 chandra 는 `local`. 전에 읽은 쪽은 `null`
 - 실패 페이지:
 
 ```json
@@ -730,6 +737,9 @@ OCR 결과에서 **같은 문서 안 다른 곳과 어긋나는 단어**(오인�
 | `OCR_CONCURRENCY` | `12` | wrapper의 in-flight semaphore. vLLM에 동시 전송할 최대 페이지 수 |
 | `OCR_DPI` | `150` | PDF 렌더링 해상도 |
 | `OCR_MAX_PAGE_PX` | `2200` | 페이지 longest side 픽셀 상한. 초과 시 비례 축소 (vLLM `max_model_len` 보호) |
+| `OCR_TEMPERATURE` | `0` | 첫 읽기의 temperature (0.3.29, devlog 074). 다시 읽기는 0.3 → 1.0 고정 (0.3.30) |
+| `OCR_REMOTE_BACKENDS` | (빈 값) | 다른 서버의 OCR backend, JSON 목록 `[{"name","url","key","model","label","slots"}]`. 로컬이 차면 쓴다 (0.3.31, devlog 076) |
+| `OCR_MAX_TOKENS` | `0` | 한 번 읽을 때 출력 한도. 0 이면 보내지 않아 chandra 문맥(18,000)에서 그림을 뺀 나머지 전부 (0.3.30) |
 | `OCR_RESUME_MAX_ATTEMPTS` | `3` | 기동 시 `processing` job 을 재개(resume)하는 최대 횟수. 초과하면 `failed` (`resume aborted: ...`) — 렌더 중 프로세스가 죽는 PDF 가 무한 재시작 루프를 만들지 않게 (0.2.7, devlog 044) |
 | `OCR_BACKENDS` | `chandra-a,chandra-b` | health 프로브 대상 backend 컨테이너명(쉼표 구분) |
 | `OCR_BACKEND_PORT` | `8000` | 각 backend의 health 포트 |

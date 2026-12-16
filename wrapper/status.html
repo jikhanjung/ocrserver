@@ -288,7 +288,8 @@ function renderBackends(perBackend) {
   for (const name of names) {
     const r = perBackend[name];
     const dotClass = r.status === 'ok' ? 'dot-ok' : 'dot-down';
-    const statusText = r.status === 'ok' ? `HTTP ${r.http_status ?? 200}`
+    const statusText = r.slots ? `${r.label} · ${r.status === 'ok' ? `${r.inflight}/${r.slots}쪽 처리 중` : '연결 안 됨'}`
+                     : r.status === 'ok' ? `HTTP ${r.http_status ?? 200}`
                                          : (r.error ? '연결 실패' : `HTTP ${r.http_status ?? '—'}`);
     const gpu = GPU_FOR_BACKEND[name] || '';
     const row = document.createElement('div');
@@ -372,7 +373,7 @@ async function refresh() {
 
     // OCR backends
     const ob = svc.ocr_backends || {};
-    const perBackend = ob.per_backend || {};
+    const perBackend = { ...(ob.per_backend || {}), ...(ob.remote || {}) };
     renderBackends(perBackend);
     document.getElementById('ocrAlive').textContent = ob.alive ?? '—';
     document.getElementById('ocrTotal').textContent = ob.total ?? '—';

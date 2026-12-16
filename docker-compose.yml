@@ -12,12 +12,13 @@ services:
     restart: unless-stopped
 
   wrapper:
-    image: honestjung/ocrwrapper:0.3.28
+    image: honestjung/ocrwrapper:0.3.31
     environment:
       WRAPPER_ROLE: ocr
       VLLM_URL: http://nginx:80
       OCR_CONCURRENCY: "${OCR_CONCURRENCY:-12}"  # 상한. 실제 값 = 살아 있는 chandra × 6 (wrapper 0.3.18, devlog 058)
       OCR_DPI: "150"
+      OCR_REMOTE_BACKENDS: "${OCR_REMOTE_BACKENDS:-}"  # 다른 서버의 chandra (JSON, 주소·키는 .env 에만; devlog 076)
       DB_PATH: /data/ocrserver.db
       LLM_DB_PATH: /data/llmserver.db
       MODE_TOKEN: "${MODE_TOKEN:-}"
@@ -47,7 +48,7 @@ services:
   # /llm/* proxy + request/response logging (mode-llm.sh로 활성화)
   llmwrapper:
     profiles: [llm]
-    image: honestjung/ocrwrapper:0.3.28
+    image: honestjung/ocrwrapper:0.3.31
     environment:
       WRAPPER_ROLE: llm
       LLM_UPSTREAM: http://llm:8000
@@ -61,6 +62,7 @@ services:
   chandra-a:
     image: honestjung/ocrserver:0.1.2
     environment:
+      VLLM_MAX_MODEL_LEN: "${CHANDRA_MAX_MODEL_LEN:-18000}"  # 그림 ~2,100 + 출력 최대 ~15,900 토큰 (devlog 075)
       VLLM_GPU_UTIL: "${CHANDRA_GPU_UTIL:-0.40}"  # 가중치 8.6G + 작업 ~5G + KV ~6G; 동시 6 이면 충분 (devlog 059)
     deploy:
       resources:
@@ -85,6 +87,7 @@ services:
     profiles: [ocr]
     image: honestjung/ocrserver:0.1.2
     environment:
+      VLLM_MAX_MODEL_LEN: "${CHANDRA_MAX_MODEL_LEN:-18000}"  # 그림 ~2,100 + 출력 최대 ~15,900 토큰 (devlog 075)
       VLLM_GPU_UTIL: "${CHANDRA_GPU_UTIL:-0.40}"  # 가중치 8.6G + 작업 ~5G + KV ~6G; 동시 6 이면 충분 (devlog 059)
     deploy:
       resources:

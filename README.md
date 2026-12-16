@@ -55,7 +55,8 @@ curl http://localhost:8000/v1/chat/completions \
       {"type": "text", "text": "Extract all text from this page in markdown."},
       {"type": "image_url", "image_url": {"url": "data:image/png;base64,..."}}
     ]}],
-    "max_tokens": 8192
+    "max_tokens": 8192,
+    "temperature": 0
   }'
 ```
 

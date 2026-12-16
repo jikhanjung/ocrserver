@@ -69,6 +69,7 @@ def ocr_page(image_b64, vllm_url, timeout=120, retries=3, session=None):
             ],
         }],
         'max_tokens': 8192,
+        'temperature': 0,  # vLLM's own default is 1.0 (devlog 074)
     }
     client = session or requests
     last_err = None

@@ -17,6 +17,8 @@ import yaml
 import figures
 import review
 import llm_schemas
+import ocr_backends
+import ocr_read
 from version import VERSION
 from fastapi import BackgroundTasks, FastAPI, File, Form, Header, HTTPException, Query, Request, UploadFile
 from fastapi.responses import HTMLResponse, Response, StreamingResponse
@@ -42,7 +44,7 @@ LLM_LOG_MAX_BYTES = int(os.getenv("LLM_LOG_MAX_BYTES", "65536"))  # truncate req
 # so a mode switch no longer needs a wrapper recreate to apply a new number.
 CONCURRENCY = int(os.getenv("OCR_CONCURRENCY", "12"))
 DPI = int(os.getenv("OCR_DPI", "150"))
-MAX_PAGE_PX = int(os.getenv("OCR_MAX_PAGE_PX", "2200"))  # cap longest side; chandra-ocr-2 max_model_len=12384
+MAX_PAGE_PX = int(os.getenv("OCR_MAX_PAGE_PX", "2200"))  # cap longest side (image tokens; chandra max-model-len 18000)
 OCR_BACKENDS = [s.strip() for s in os.getenv("OCR_BACKENDS", "chandra-a,chandra-b").split(",") if s.strip()]
 OCR_BACKEND_PORT = int(os.getenv("OCR_BACKEND_PORT", "8000"))
 OCR_PER_BACKEND_CONCURRENCY = int(os.getenv("OCR_PER_BACKEND_CONCURRENCY", "6"))
@@ -90,10 +92,17 @@ class _FairScheduler:
     finishes the other grows back to 12 within a page's duration.
 
     Clients are keyed by client_id; requests without one share the None key.
+
+    `total` is the local chandra's cap. Remote backends add their own slots; each
+    page is given a backend with its slot — local first, a remote when local is full.
     """
 
-    def __init__(self, total: int) -> None:
+    def __init__(self, total: int, local: ocr_backends.Backend | None = None,
+                 remotes: list[ocr_backends.Backend] | None = None) -> None:
         self.total = total
+        self.local = local or ocr_backends.Backend("local", "", "", remote=False)
+        self.local.healthy = True
+        self.remotes = remotes or []
         self._cond = asyncio.Condition()
         self._inflight: dict[str | None, int] = {}
         self._waiting: dict[str | None, int] = {}
@@ -102,9 +111,26 @@ class _FairScheduler:
         return {k for k, v in self._inflight.items() if v} | \
                {k for k, v in self._waiting.items() if v}
 
+    def capacity(self) -> int:
+        """Slots a page can get now. A dead local counts only if no remote is up
+        (pages then go on to the local retry path, as before)."""
+        remote = sum(b.slots for b in self.remotes if b.up)
+        return remote + (self.total if self.local.healthy or not remote else 0)
+
+    def _pick(self, avoid: set[str]) -> ocr_backends.Backend | None:
+        remotes = [b for b in self.remotes if b.up and b.name not in avoid]
+        if (self.local.healthy or not remotes) and self.local.inflight < self.total:
+            return self.local
+        return next((b for b in remotes if b.inflight < b.slots), None)
+
+    async def recheck(self) -> None:
+        """A backend came up or went down."""
+        async with self._cond:
+            self._cond.notify_all()
+
     def per_client_limit(self) -> int:
         n = max(1, len(self._active()))
-        return max(1, -(-self.total // n))  # ceil
+        return max(1, -(-self.capacity() // n))  # ceil
 
     async def set_total(self, total: int) -> None:
         """Resize the cap at runtime. Shrinking never cancels running pages;
@@ -113,25 +139,29 @@ class _FairScheduler:
             self.total = max(1, total)
             self._cond.notify_all()
 
-    def _can_start(self, key) -> bool:
-        return (sum(self._inflight.values()) < self.total
+    def _can_start(self, key, avoid: set[str]) -> bool:
+        return (self._pick(avoid) is not None
                 and self._inflight.get(key, 0) < self.per_client_limit())
 
     @asynccontextmanager
-    async def slot(self, key):
+    async def slot(self, key, avoid: set[str] = frozenset()):
+        """Yields the backend this page runs on, never one named in `avoid`."""
         async with self._cond:
             self._waiting[key] = self._waiting.get(key, 0) + 1
             try:
-                await self._cond.wait_for(lambda: self._can_start(key))
+                await self._cond.wait_for(lambda: self._can_start(key, avoid))
             finally:
                 self._waiting[key] -= 1
                 if not self._waiting[key]:
                     del self._waiting[key]
+            backend = self._pick(avoid)
+            backend.inflight += 1
             self._inflight[key] = self._inflight.get(key, 0) + 1
         try:
-            yield
+            yield backend
         finally:
             async with self._cond:
+                backend.inflight -= 1
                 self._inflight[key] -= 1
                 if not self._inflight[key]:
                     del self._inflight[key]
@@ -140,7 +170,7 @@ class _FairScheduler:
     def snapshot(self) -> dict:
         active = self._active()
         return {
-            "total": self.total,
+            "total": self.capacity(),
             "active_clients": len(active),
             "per_client_limit": self.per_client_limit(),
             "inflight": sum(self._inflight.values()),
@@ -154,17 +184,25 @@ class _FairScheduler:
         }
 
 
-_sched = _FairScheduler(CONCURRENCY)
+_sched = _FairScheduler(
+    CONCURRENCY,
+    ocr_backends.Backend("local", VLLM_URL, VLLM_MODEL, os.getenv("OCR_LOCAL_LABEL", "chandra-ocr-2"), remote=False),
+    ocr_backends.load_remotes(os.getenv("OCR_REMOTE_BACKENDS", "")) if WRAPPER_ROLE == "ocr" else [])
+
+
+def _usable_slots(cache: dict) -> int:
+    local = min(_sched.total, cache["ocr_alive"] * OCR_PER_BACKEND_CONCURRENCY)
+    return local + sum(b.slots for b in _sched.remotes if b.up)
 
 
 def _recommended_concurrency(cache: dict, client_id: str | None, client_given: bool) -> int:
     """In-flight page budget a client should aim for = its fair share of the
-    usable slots. Usable = min(CONCURRENCY, alive backends × per-backend cap)
+    usable slots. Usable = min(CONCURRENCY, alive backends × per-backend cap) + remote slots,
     so a half-switched mode (one chandra alive, CONCURRENCY still 12) doesn't
     over-promise. If the caller identifies itself (?client_id= / X-Client-ID)
     and isn't active yet, count it as one more sharer so the number it gets
     is the one it will actually receive once it submits."""
-    base = min(_sched.total, cache["ocr_alive"] * OCR_PER_BACKEND_CONCURRENCY)
+    base = _usable_slots(cache)
     active = _sched._active()
     n = len(active)
     if client_given and client_id not in active:
@@ -179,7 +217,7 @@ def _concurrency_fields(cache: dict, client_id: str | None, client_given: bool) 
     is what one more client would get — an anonymous caller that hasn't
     submitted yet should use that one. When the caller identifies itself the
     two are equal, which is the hint that the id was picked up."""
-    base = min(_sched.total, cache["ocr_alive"] * OCR_PER_BACKEND_CONCURRENCY)
+    base = _usable_slots(cache)
     active = _sched._active()
     n_new = len(active) + (0 if (client_given and client_id in active) else 1)
     return {
@@ -240,6 +278,13 @@ async def db_init() -> None:
         page_cols = {row[1] for row in await c.fetchall()}
     if "completed_at" not in page_cols:
         await _db.execute("ALTER TABLE pages ADD COLUMN completed_at REAL")
+    if "truncated" not in page_cols:  # 1 = every reading was cut; NULL = read before 0.3.30, unknown
+        await _db.execute("ALTER TABLE pages ADD COLUMN truncated INTEGER")
+    if "temperature" not in page_cols:  # temperature of the stored reading
+        await _db.execute("ALTER TABLE pages ADD COLUMN temperature REAL")
+    for col in ("backend", "model"):  # who read it, 0.3.31; NULL before
+        if col not in page_cols:
+            await _db.execute(f"ALTER TABLE pages ADD COLUMN {col} TEXT")
     await _db.execute("CREATE INDEX IF NOT EXISTS idx_jobs_file_hash ON jobs(file_hash)")
     await _db.execute("CREATE INDEX IF NOT EXISTS idx_jobs_client_id ON jobs(client_id)")
     await _db.execute("CREATE INDEX IF NOT EXISTS idx_pages_completed_at ON pages(completed_at)")
@@ -294,12 +339,15 @@ async def db_update_job(job_id: str, **kw) -> None:
 
 
 async def db_upsert_page(job_id: str, page_num: int, status: str,
-                         duration_ms: int, markdown: str = None, error: str = None) -> None:
+                         duration_ms: int, markdown: str = None, error: str = None,
+                         truncated: bool = None, temperature: float = None,
+                         backend: str = None, model: str = None) -> None:
     await _db.execute(
         "INSERT OR REPLACE INTO pages "
-        "(job_id, page_num, status, duration_ms, markdown, error, completed_at) "
-        "VALUES (?,?,?,?,?,?,?)",
-        (job_id, page_num, status, duration_ms, markdown, error, time.time()),
+        "(job_id, page_num, status, duration_ms, markdown, error, completed_at, truncated, temperature, "
+        "backend, model) VALUES (?,?,?,?,?,?,?,?,?,?,?)",
+        (job_id, page_num, status, duration_ms, markdown, error, time.time(), truncated, temperature,
+         backend, model),
     )
     await _db.commit()
 
@@ -319,6 +367,8 @@ async def db_get_job(job_id: str) -> dict | None:
         p = dict(pr)
         n = p.pop("page_num")
         p["page"] = n
+        if p["truncated"] is not None:
+            p["truncated"] = bool(p["truncated"])
         if n < len(pages):
             pages[n] = p
     job["pages"] = pages
@@ -913,7 +963,11 @@ def _read_compose_llm_gpus() -> int:
     return _refresh_compose_cache()["llm_gpus"]
 
 
+_local_down_streak = 0
+
+
 async def _refresh_probe_cache() -> dict:
+    global _local_down_streak
     if time.time() - _probe_cache["at"] < _PROBE_TTL:
         return _probe_cache
     async with _probe_lock:
@@ -932,6 +986,13 @@ async def _refresh_probe_cache() -> dict:
                 ocr_results[name] = res
                 if res["status"] == "ok":
                     alive += 1
+            for b in _sched.remotes:
+                was, b.healthy = b.healthy, (await _probe_url(client, f"{b.url}/health"))["status"] == "ok"
+                if was != b.healthy:
+                    print(f"[backends] {b.name} {'up' if b.healthy else 'down'}", flush=True)
+            # like the cap: one slow /health under load must not send every page to the remotes
+            _local_down_streak = 0 if alive else _local_down_streak + 1
+            _sched.local.healthy = _local_down_streak < CONC_DOWN_STREAK
         _probe_cache.update(at=time.time(), ocr=ocr_results, ocr_alive=alive,
                             llm=llm_res, chandra=chandra_res,
                             chandra_url=chandra_url, llm_url=llm_url)
@@ -986,6 +1047,8 @@ async def _concurrency_loop() -> None:
         try:
             cache = await _refresh_probe_cache()
             await _apply_concurrency(cache["ocr_alive"])
+            if _sched.remotes:
+                await _sched.recheck()
         except asyncio.CancelledError:
             raise
         except Exception as e:
@@ -1010,13 +1073,14 @@ async def api_services(
             "per_backend_concurrency": OCR_PER_BACKEND_CONCURRENCY,
             **_concurrency_fields(cache, cid, cid_given),
             "per_backend": cache["ocr"],
+            "remote": {b.name: b.status() for b in _sched.remotes},
         },
         "scheduler": _sched.snapshot(),
         "_meta": {
             "chandra_url": cache.get("chandra_url"),
             "llm_url": cache.get("llm_url"),
-            "concurrency": _sched.total,
-            "concurrency_max": CONCURRENCY,
+            "concurrency": _sched.capacity(),
+            "concurrency_max": CONCURRENCY + sum(b.slots for b in _sched.remotes),
             "mode": _mode_from_probes(cache, _read_compose_llm_gpus()),
             "probe_age_s": round(time.time() - cache["at"], 1),
             "uptime_s": int(time.time() - _start_time),
@@ -1076,8 +1140,8 @@ async def api_stats(
         **_concurrency_fields(cache, cid, cid_given),
         "mode": _mode_from_probes(cache, _read_compose_llm_gpus()),
         "uptime_s": int(time.time() - _start_time),
-        "concurrency": _sched.total,
-        "concurrency_max": CONCURRENCY,
+        "concurrency": _sched.capacity(),
+        "concurrency_max": CONCURRENCY + sum(b.slots for b in _sched.remotes),
         "vllm_url": VLLM_URL,
     }
 
@@ -1672,7 +1736,8 @@ async def _resume_processing_jobs() -> None:
 
         # Restore page-level state from DB
         async with _db.execute(
-            "SELECT page_num, status, duration_ms, markdown, error FROM pages WHERE job_id=?",
+            "SELECT page_num, status, duration_ms, markdown, error, truncated, temperature, backend, model "
+            "FROM pages WHERE job_id=?",
             (jid,),
         ) as c2:
             page_rows = [dict(r) for r in await c2.fetchall()]
@@ -1687,6 +1752,8 @@ async def _resume_processing_jobs() -> None:
             entry = {"page": i, "status": p["status"], "duration_ms": p["duration_ms"]}
             if p["status"] == "ok":
                 entry["markdown"] = p["markdown"]
+                entry["truncated"] = None if p["truncated"] is None else bool(p["truncated"])
+                entry.update({k: p[k] for k in ("temperature", "backend", "model")})
             else:
                 entry["error"] = p["error"]
             # Only keep 'ok' entries; failed slots stay None so _ocr_page will refill
@@ -1715,59 +1782,78 @@ async def _resume_processing_jobs() -> None:
         print(f"[resume] re-spawned {len(rows)} 'processing' job(s)", flush=True)
 
 
-async def _ocr_page(job: dict, page_num: int, pdf_bytes: bytes,
-                    client: httpx.AsyncClient) -> None:
-    async with _sched.slot(job.get("client_id")):
-        t0 = time.time()
-        last_error = ""
-        try:
-            b64 = await asyncio.to_thread(_render_one_page, pdf_bytes, page_num)
-        except Exception as e:
-            duration_ms = int((time.time() - t0) * 1000)
-            err = f"render failed: {e}"
-            job["pages"][page_num] = {"page": page_num, "error": err,
-                                       "duration_ms": duration_ms, "status": "failed"}
-            job["failed_pages"] += 1
-            await db_upsert_page(job["job_id"], page_num, "failed", duration_ms, error=err)
-            await db_update_job(job["job_id"], failed_pages=job["failed_pages"])
-            return
-        for attempt, delay in enumerate([0] + _RETRY_DELAYS):
+async def _read_page(backend: ocr_backends.Backend, b64: str, client: httpx.AsyncClient) -> tuple[list[dict], dict | None, str]:
+    """Read (and re-read) one page on one backend → (readings, accepted one or None, last error).
+    The local backend is retried while it restarts; a remote that fails raises RemoteLost."""
+    readings: list[dict] = []
+    last_error = ""
+    for i, (temperature, top_p) in enumerate(ocr_read.READINGS):
+        reading = None
+        for delay in [0] if backend.remote else [0] + _RETRY_DELAYS:
             if delay:
                 await asyncio.sleep(delay)
             try:
-                resp = await client.post(
-                    f"{VLLM_URL}/v1/chat/completions",
-                    json={
-                        "model": VLLM_MODEL,
-                        "messages": [{"role": "user", "content": [
-                            {"type": "text", "text": "Extract all text from this page in markdown."},
-                            {"type": "image_url", "image_url": {"url": f"data:image/jpeg;base64,{b64}"}},
-                        ]}],
-                        "max_tokens": 8192,
-                    },
-                )
-                if resp.status_code in (502, 503):
-                    last_error = f"HTTP {resp.status_code}"
-                    continue
-                resp.raise_for_status()
-                markdown = resp.json()["choices"][0]["message"]["content"]
-                duration_ms = int((time.time() - t0) * 1000)
-                job["pages"][page_num] = {"page": page_num, "markdown": markdown,
-                                           "duration_ms": duration_ms, "status": "ok"}
-                job["done_pages"] += 1
-                await db_upsert_page(job["job_id"], page_num, "ok", duration_ms, markdown=markdown)
-                await db_update_job(job["job_id"], done_pages=job["done_pages"])
-                return
-            except httpx.HTTPStatusError as e:
-                last_error = str(e)
+                # the last reading runs to its end, in case a page really is that repetitive
+                reading = await ocr_read.read_once(
+                    client, backend.url, backend.model, b64, temperature, top_p,
+                    stop_on_loop=i < len(ocr_read.READINGS) - 1,
+                    key=backend.key, timeout=ocr_backends.TIMEOUT if backend.remote else None)
                 break
             except Exception as e:
-                last_error = str(e)
-                continue
+                last_error = str(e) or type(e).__name__
+                if backend.remote:
+                    raise ocr_backends.RemoteLost(type(e).__name__) from e
+                if isinstance(e, httpx.HTTPStatusError):
+                    break
+        if reading is None:
+            break
+        readings.append(reading)
+        chosen = ocr_read.choose(readings)
+        if chosen:
+            return readings, chosen, last_error
+    return readings, None, last_error
 
-        duration_ms = int((time.time() - t0) * 1000)
-        job["pages"][page_num] = {"page": page_num, "error": last_error,
-                                   "duration_ms": duration_ms, "status": "failed"}
-        job["failed_pages"] += 1
-        await db_upsert_page(job["job_id"], page_num, "failed", duration_ms, error=last_error)
-        await db_update_job(job["job_id"], failed_pages=job["failed_pages"])
+
+async def _ocr_page(job: dict, page_num: int, pdf_bytes: bytes,
+                    client: httpx.AsyncClient) -> None:
+    b64 = None
+    avoid: set[str] = set()  # remotes that failed this page
+    while True:
+        async with _sched.slot(job.get("client_id"), avoid) as backend:
+            t0 = time.time()
+            readings, chosen = [], None
+            try:
+                b64 = b64 or await asyncio.to_thread(_render_one_page, pdf_bytes, page_num)
+            except Exception as e:
+                last_error = f"render failed: {e}"
+            else:
+                try:
+                    readings, chosen, last_error = await _read_page(backend, b64, client)
+                except ocr_backends.RemoteLost as e:
+                    backend.failed()
+                    avoid.add(backend.name)
+                    print(f"[backends] {backend.name} lost job={job['job_id']} page={page_num} ({e}); "
+                          f"reading it elsewhere", flush=True)
+                    continue
+            duration_ms = int((time.time() - t0) * 1000)
+            if readings:
+                truncated = chosen is None
+                chosen = chosen or ocr_read.best_cut(readings)
+                if len(readings) > 1 or truncated:
+                    print(f"[ocr] {'truncated' if truncated else 'reread'} job={job['job_id']} page={page_num} "
+                          f"readings={','.join(str(r['temperature']) + ':' + r['finish'] for r in readings)} "
+                          f"kept={chosen['temperature']} chars={len(chosen['markdown'])} s={duration_ms // 1000} "
+                          f"backend={backend.name}", flush=True)
+                entry = {"markdown": chosen["markdown"], "truncated": truncated,
+                         "temperature": chosen["temperature"], "backend": backend.name, "model": backend.label}
+                job["pages"][page_num] = {"page": page_num, "duration_ms": duration_ms, "status": "ok", **entry}
+                job["done_pages"] += 1
+                await db_upsert_page(job["job_id"], page_num, "ok", duration_ms, **entry)
+                await db_update_job(job["job_id"], done_pages=job["done_pages"])
+                return
+            job["pages"][page_num] = {"page": page_num, "error": last_error,
+                                      "duration_ms": duration_ms, "status": "failed"}
+            job["failed_pages"] += 1
+            await db_upsert_page(job["job_id"], page_num, "failed", duration_ms, error=last_error)
+            await db_update_job(job["job_id"], failed_pages=job["failed_pages"])
+            return

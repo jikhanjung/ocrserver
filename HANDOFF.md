@@ -1,4 +1,21 @@
-# HANDOFF — 2026-12-16 (wrapper 0.3.28 잃어버린 항목 바로 재큐 · 0.3.27 검토 뒤집힌 상자 · 0.3.26 백필 /llm 쉼·학명 추출 재사용 · 0.3.25 검토 학명 사전 신호 · 0.3.24 OCR 검토 /tasks/review · /figures → /tasks · wrapper 0.3.23 /llm 1,800초 · LLM 2×128K·이미지 · 0.3.22 도구 요청 제외 · 0.3.21 참고문헌 스키마 상·하한 · LLM → llama.cpp Qwen4-35B-A3B)
+# HANDOFF — 2026-12-16 (wrapper 0.3.31 원격 OCR backend · 0.3.30 잘린 쪽 다시 읽기·출력 한도 18,000 · 0.3.29 OCR temperature 0 · 0.3.28 잃어버린 항목 바로 재큐 · 0.3.27 검토 뒤집힌 상자 · 0.3.26 백필 /llm 쉼·학명 추출 재사용 · 0.3.25 검토 학명 사전 신호 · 0.3.24 OCR 검토 /tasks/review · /figures → /tasks · wrapper 0.3.23 /llm 1,800초 · LLM 2×128K·이미지 · 0.3.22 도구 요청 제외 · 0.3.21 참고문헌 스키마 상·하한 · LLM → llama.cpp Qwen4-35B-A3B)
+
+> **🟢 12-16 wrapper 0.3.31 (devlog 076)**
+> - **방금 한 작업**: 다른 서버의 GPU 도 OCR 에 쓴다 (`OCR_REMOTE_BACKENDS`, 주소·키는 라이브 `.env` 에만). 쪽마다 `backend`·`model` 저장.
+> - **현재 상태**: wrapper 19:52, llmwrapper 19:53 UTC 배포. 로컬 6 + paleoserver 1 (RTX 3060 Ti, Q8_0, ~30초/쪽). 원격이 끊기면 그 쪽은 로컬이 다시 읽는다. Hub push 12-16 (0.3.31 만, digest `71cb7d20…`).
+> - **곧 해야 할 작업**: `[backends] … lost` 로그와 backend 별 잘림 비율 보기.
+
+> **🟢 12-16 wrapper 0.3.30 (devlog 075)**
+> - **방금 한 작업**: 잘리거나 되풀이한 쪽을 0.3 → 1.0 으로 자동으로 다시 읽는다(스트리밍, 되풀이 3,000자면 중단). chandra `max-model-len` 18,000. `pages.truncated`·`temperature` 열과 API 필드.
+> - **현재 상태**: chandra-a 16:39, wrapper·llmwrapper 16:40 UTC 배포. 잘림이 많던 두 문서: 17쪽 → 1쪽.
+> - **곧 해야 할 작업**: 새 문서의 `[ocr] reread|truncated` 비율 보기. 잘린 쪽 재OCR 은 PaperMeister 새 PDF 뒤(사용자 결정).
+
+> **🟢 12-16 wrapper 0.3.29 (devlog 074)**
+> - **방금 한 작업**: OCR 요청에 `temperature: 0` 을 넣었다 (`OCR_TEMPERATURE`). 5월부터 보내지 않아 vLLM 기본값 1.0 으로 뽑고 있었다.
+>   출력이 8,192 토큰에서 잘린 쪽은 `[ocr] truncated …` 로그를 남긴다 (상태는 그대로 `ok`). 배포: wrapper 10:22, llmwrapper 10:29 UTC.
+> - **현재 상태**: 12-16 10:22 UTC 이전의 OCR 결과는 모두 temperature 1.0 이다. 목록: `/mnt/disk1/ocrserver/ocr_temperature_1.0/` (파일 13,784개, 약 44만 6천 쪽). 섞인 1건은 `force=true` 로 다시 읽었다. 0.3.28 의 재큐 로그는 이 배포 때 라이브로 확인했다 (panels 3건).
+> - **곧 해야 할 작업**: 다시 읽기 순서(사용자 결정): PaperMeister 새 PDF → 잘린 쪽(같은 폴더 `cut_pages.tsv` 의 1.0 줄 1,314쪽 + `cut_pages_0.3.29.tsv`) → temperature 1.0 문서.
+>   배포 뒤 잘린 쪽 5.4%(87/1,606). 같은 쪽 비교 끝(devlog 074): 되풀이 18쪽 중 0.2 는 8, 0.3 은 12, 1.0 은 17쪽을 끝까지 읽음. 대책은 0.3.30 에 들어갔다. 프롬프트(그림 설명이 본문에 붙는 것)는 시험하지 않았다.
 
 > **🟢 12-16 wrapper 0.3.28 (devlog 073)**
 > - **방금 한 작업**: 워커가 claim 할 때 그 워커 이름으로 남은 `processing` 항목을 바로 대기열로 돌린다 (`figures._requeue_lost`).
