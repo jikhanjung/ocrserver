@@ -217,7 +217,11 @@ def _candidate(pages: list, pi: int, off: int, w: str, f: str, page_words: list,
     ms = [m for m in _BBOX.finditer(html) if m.start() < off]
     if ms:
         m = ms[-1]
-        bbox = [int(v) for v in m.groups()]
+        x0, y0, x1, y1 = (int(v) for v in m.groups())
+        # OCR now and then returns an inverted box ("534 779 236 800"); cropping it
+        # failed the whole job. Treat it as no box: the judge sees the whole page.
+        if x0 < min(x1, 1000) and y0 < min(y1, 1000):
+            bbox = [x0, y0, x1, y1]
         end = html.find("</div>", m.end())
         full = re.sub(r"<[^>]+>", "", html[m.end():end if end > 0 else len(html)])
         frac = round(len(re.sub(r"<[^>]+>", "", html[m.end():off])) / max(len(full), 1), 4)

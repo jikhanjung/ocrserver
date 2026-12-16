@@ -66,7 +66,7 @@ import pypdfium2 as pdfium
 import requests
 from PIL import Image, ImageDraw
 
-VERSION = "0.3.26"
+VERSION = "0.3.27"
 WRAPPER_URL = os.getenv("WRAPPER_URL", "http://127.0.0.1:8080").rstrip("/")
 TOKEN = os.getenv("FIGURES_WORKER_TOKEN", "")
 PDF_DIR = os.getenv("PDF_DIR", "/srv/ocrserver/data/pdfs")

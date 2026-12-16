@@ -1,4 +1,14 @@
-# HANDOFF — 2026-12-15 (wrapper 0.3.26 백필 /llm 쉼·학명 추출 재사용 · 0.3.25 검토 학명 사전 신호 · 0.3.24 OCR 검토 /tasks/review · /figures → /tasks · wrapper 0.3.23 /llm 1,800초 · LLM 2×128K·이미지 · 0.3.22 도구 요청 제외 · 0.3.21 참고문헌 스키마 상·하한 · LLM → llama.cpp Qwen4-35B-A3B)
+# HANDOFF — 2026-12-16 (wrapper 0.3.27 검토 뒤집힌 상자 · 0.3.26 백필 /llm 쉼·학명 추출 재사용 · 0.3.25 검토 학명 사전 신호 · 0.3.24 OCR 검토 /tasks/review · /figures → /tasks · wrapper 0.3.23 /llm 1,800초 · LLM 2×128K·이미지 · 0.3.22 도구 요청 제외 · 0.3.21 참고문헌 스키마 상·하한 · LLM → llama.cpp Qwen4-35B-A3B)
+
+> **🟢 12-16 wrapper·워커 0.3.27 (devlog 072)**
+> - **방금 한 작업**: OCR 상자 좌표가 뒤집힌 블록(`534 779 236 800`)에 후보가 있으면 검토 문서 전체가 실패하던 것을 고쳤다 (`bbox: null`, 쪽 전체 이미지로 판정).
+>   배포: 워커 10개·wrapper 01:43, llmwrapper 02:08 UTC.
+> - **현재 상태**:
+>   - 실패했던 3건(같은 문서) 중 첫 건 완료. 나머지 2건(`32ed8e36`, `1ba93994`)은 backfill 대기열.
+>   - Claude 로그인이 만료되면 검토의 Opus 단계만 멈추고 자동으로 풀리지 않는다 (12-15 12:05 ~ 12-16 01:31 UTC 정지).
+>     `claude auth login` 뒤 `POST /tasks/worker/resume`.
+>   - `/llm` 슬롯 2개는 PaperMeister 참고문헌 추출과 검토가 나눠 쓴다. pm 쪽이 참고문헌을 동시 1건으로 줄인 뒤 검토 요청 7.5 → 2.0초.
+> - **곧 해야 할 작업**: 위 2건 완료 확인.
 
 > **🟢 12-15 wrapper·워커 0.3.26 (devlog 071)**: 백필 검토의 1차 거르기는 Qwen 요청마다 뒤에 `backfill_screen_pause_s`(1초)를 쉰다
 > (`/tasks/worker/limit` 로 변경). 학명 추출 답은 `figure_ws/<file_hash>/review_taxa/` 에 쪽 텍스트 해시로 남겨 다시 쓴다.
