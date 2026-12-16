@@ -1,4 +1,11 @@
-# HANDOFF — 2026-12-16 (wrapper 0.3.27 검토 뒤집힌 상자 · 0.3.26 백필 /llm 쉼·학명 추출 재사용 · 0.3.25 검토 학명 사전 신호 · 0.3.24 OCR 검토 /tasks/review · /figures → /tasks · wrapper 0.3.23 /llm 1,800초 · LLM 2×128K·이미지 · 0.3.22 도구 요청 제외 · 0.3.21 참고문헌 스키마 상·하한 · LLM → llama.cpp Qwen4-35B-A3B)
+# HANDOFF — 2026-12-16 (wrapper 0.3.28 잃어버린 항목 바로 재큐 · 0.3.27 검토 뒤집힌 상자 · 0.3.26 백필 /llm 쉼·학명 추출 재사용 · 0.3.25 검토 학명 사전 신호 · 0.3.24 OCR 검토 /tasks/review · /figures → /tasks · wrapper 0.3.23 /llm 1,800초 · LLM 2×128K·이미지 · 0.3.22 도구 요청 제외 · 0.3.21 참고문헌 스키마 상·하한 · LLM → llama.cpp Qwen4-35B-A3B)
+
+> **🟢 12-16 wrapper 0.3.28 (devlog 073)**
+> - **방금 한 작업**: 워커가 claim 할 때 그 워커 이름으로 남은 `processing` 항목을 바로 대기열로 돌린다 (`figures._requeue_lost`).
+>   재부팅·docker 재시작·결과 전송 502 로 잃은 항목이 heartbeat 시간 초과(4,200초)를 기다리며 검토 screen 전체를 막던 것.
+>   배포: wrapper 03:18, llmwrapper 03:19 UTC.
+> - **현재 상태**: wrapper·llmwrapper 0.3.28, 워커 10개는 0.3.27 (워커 코드 변경 없음). 커널 7.0.0-48, NVIDIA 595.112.07.
+> - **곧 해야 할 작업**: 라이브에서 재큐 로그(`[figures] requeued …`)가 실제로 나오는지 다음 재시작 때 확인.
 
 > **🟢 12-16 wrapper·워커 0.3.27 (devlog 072)**
 > - **방금 한 작업**: OCR 상자 좌표가 뒤집힌 블록(`534 779 236 800`)에 후보가 있으면 검토 문서 전체가 실패하던 것을 고쳤다 (`bbox: null`, 쪽 전체 이미지로 판정).

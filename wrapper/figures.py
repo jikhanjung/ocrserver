@@ -962,6 +962,28 @@ async def _requeue_stale() -> int:
     return cur.rowcount
 
 
+async def _requeue_lost(worker_id: str) -> None:
+    """A worker runs one item at a time and claims only with empty hands, so an
+    item still `processing` under its id was lost: the process died (reboot,
+    docker restart) or its result never arrived (502 while the wrapper was being
+    recreated). Queue it now instead of after HEARTBEAT_TIMEOUT — a lost review
+    screen holds back every other screen (12-16). The attempt stays spent, and an
+    item out of attempts waits for the timeout, so one that kills its worker
+    cannot loop fast. Needs a distinct FIGURES_WORKER_ID per process."""
+    db = _db()
+    async with db.execute(
+            "SELECT item_id, job_id, kind, phase FROM figure_items WHERE status='processing' "
+            "AND claimed_by=? AND attempts < ?", (worker_id, MAX_ATTEMPTS)) as c:
+        lost = await c.fetchall()
+    for item_id, job_id, kind, phase in lost:
+        await db.execute(
+            "UPDATE figure_items SET status='queued', claimed_by=NULL, error='lost by its worker' "
+            "WHERE item_id=? AND status='processing' AND claimed_by=?", (item_id, worker_id))
+        await _refresh_job_status(job_id)
+        print(f"[figures] requeued {kind} {phase or ''} {item_id}: {worker_id} claims again without a result",
+              flush=True)
+
+
 @_route(["POST"], "/internal/figures/worker/status")
 async def worker_status(payload: dict, x_worker_token: str | None = Header(None)):
     _auth(x_worker_token)
@@ -1002,6 +1024,8 @@ async def claim(payload: dict, x_worker_token: str | None = Header(None)):
     worker_id = payload.get("worker_id") or "worker"
     now = time.time()
     await _requeue_stale()
+    if payload.get("worker_id"):
+        await _requeue_lost(worker_id)
     row = await _worker_row()
     interval = _min_interval(row)
     await db.execute("UPDATE figure_worker SET worker_id=?, last_seen=? WHERE id=1", (worker_id, now))

@@ -544,7 +544,7 @@ detect·link 의 지시문은 "필요하면 앞뒤 쪽을 열고 `text/all.txt` 
 | `FIGURES_WORKER_TOKEN` | (없음) | 비어 있으면 `/internal/figures/*` 가 503 — 워커가 붙을 수 없다 |
 | `FIGURES_MIN_INTERVAL` | `300` | 워커 호출 최소 간격(초). 서버는 claim 응답으로 알려준다 |
 | `FIGURES_MAX_ATTEMPTS` | `3` | 항목당 시도 |
-| `FIGURES_HEARTBEAT_TIMEOUT` | `1800` (라이브 `.env`: 4200) | 이 시간 동안 heartbeat 없는 `processing` 항목은 큐로 복귀. **워커 세션 상한보다 길어야 한다** |
+| `FIGURES_HEARTBEAT_TIMEOUT` | `1800` (라이브 `.env`: 4200) | 이 시간 동안 heartbeat 없는 `processing` 항목은 큐로 복귀. 그 항목을 잡았던 워커가 다시 claim 하면 기다리지 않고 바로 복귀한다(0.3.28, 시도 횟수가 남았을 때. 워커마다 `FIGURES_WORKER_ID` 가 달라야 한다). **워커 세션 상한보다 길어야 한다** |
 | `FIGURES_RESULT_TTL_DAYS` / `FIGURES_WORKSPACE_TTL_DAYS` | `30` / `7` | 기동 시 정리 |
 
 ## OCR 검토 API (wrapper 0.3.24+, PaperMeister P03)
