@@ -1,4 +1,9 @@
-# HANDOFF — 2026-12-16 (wrapper 0.3.31 원격 OCR backend · 0.3.30 잘린 쪽 다시 읽기·출력 한도 18,000 · 0.3.29 OCR temperature 0 · 0.3.28 잃어버린 항목 바로 재큐 · 0.3.27 검토 뒤집힌 상자 · 0.3.26 백필 /llm 쉼·학명 추출 재사용 · 0.3.25 검토 학명 사전 신호 · 0.3.24 OCR 검토 /tasks/review · /figures → /tasks · wrapper 0.3.23 /llm 1,800초 · LLM 2×128K·이미지 · 0.3.22 도구 요청 제외 · 0.3.21 참고문헌 스키마 상·하한 · LLM → llama.cpp Qwen4-35B-A3B)
+# HANDOFF — 2026-12-18 (원격 OCR worker 이미지 이관 · wrapper 0.3.31 원격 OCR backend · 0.3.30 잘린 쪽 다시 읽기·출력 한도 18,000 · 0.3.29 OCR temperature 0 · 0.3.28 잃어버린 항목 바로 재큐 · 0.3.27 검토 뒤집힌 상자 · 0.3.26 백필 /llm 쉼·학명 추출 재사용 · 0.3.25 검토 학명 사전 신호 · 0.3.24 OCR 검토 /tasks/review · /figures → /tasks · wrapper 0.3.23 /llm 1,800초 · LLM 2×128K·이미지 · 0.3.22 도구 요청 제외 · 0.3.21 참고문헌 스키마 상·하한 · LLM → llama.cpp Qwen4-35B-A3B)
+
+> **🟢 12-18 원격 OCR worker 이미지를 이 저장소로 (devlog 077)**
+> - **방금 한 작업**: PaperMeister `server/deploy/chandra-worker/` → `worker/`. 이미지 `koprifossillab/chandra-ocr-worker:0.1.0` 그대로(Hub 레이어로 소스 일치 확인). 등록 목록은 라이브 `.env` 에만.
+> - **현재 상태**: paleoserver worker 는 12-17 06:44 KST GPU Xid 79 로 멈춤, 재부팅 전. wrapper 는 로컬만으로 정상.
+> - **곧 해야 할 작업**: 처음 띄우는 기계에서 GPU 메모리로 모델 고르기·F16 확인(아직 실제 GPU 에서 안 돌았음).
 
 > **🟢 12-16 wrapper 0.3.31 (devlog 076)**
 > - **방금 한 작업**: 다른 서버의 GPU 도 OCR 에 쓴다 (`OCR_REMOTE_BACKENDS`, 주소·키는 라이브 `.env` 에만). 쪽마다 `backend`·`model` 저장.

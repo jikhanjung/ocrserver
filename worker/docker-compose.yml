@@ -1,0 +1,57 @@
+# A Chandra OCR worker on another machine's GPU, for the ocrserver wrapper (devlog 076, 077).
+# The wrapper sends it one page at a time over HTTP. If it goes away in the middle of a
+# page the wrapper reads that page itself: it can be stopped at any time.
+#
+# Not part of the ocrserver stack on the main host: its own project, its own directory, with .env beside it:
+#   BIND   the address the port is opened on (default 127.0.0.1: this host only)
+#   PORT   default 8190
+#   ALLOW  the one address that may connect; anyone else gets 403
+#   MODELS_DIR  where the model files go (default ./models; owned by uid 1000)
+#   api_key (a file, mode 600) is there too.
+# The image is koprifossillab/chandra-ocr-worker (Dockerfile here); it brings no model and
+# fetches the one that fits the GPU into models/ on the first start (entrypoint.sh).
+name: chandra-worker
+services:
+  model:
+    image: koprifossillab/chandra-ocr-worker:${WORKER_TAG:-0.1.0}
+    environment:
+      CHANDRA_QUANT: ${CHANDRA_QUANT:-auto}   # auto: F16 with >= 12 GiB free, Q8_0 with >= 7 GiB
+      CTX: "18000"
+      HOME: /tmp
+      CURL_CA_BUNDLE: /etc/ssl/host-ca.crt     # the institute re-signs HTTPS
+    user: "1000:1000"
+    volumes:
+      - ${MODELS_DIR:-./models}:/models        # fetched here on the first start
+      - ./api_key:/run/secrets/api_key:ro
+      - /etc/ssl/certs/ca-certificates.crt:/etc/ssl/host-ca.crt:ro
+    tmpfs: [/tmp]
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    cpus: 4
+    mem_limit: 12g
+    deploy:
+      resources:
+        reservations:
+          devices: [{driver: nvidia, count: 1, capabilities: [gpu]}]
+    networks: [inside, outside]               # outside: to fetch the model
+    restart: unless-stopped
+    logging: {driver: json-file, options: {max-size: 10m, max-file: "3"}}
+  gate:
+    image: nginx@sha256:65645c7bb6a0661892a8b03b89d0743208a18dd2f3f17a54ef4b76fb8e2f2a10
+    environment:
+      ALLOW: ${ALLOW:?the address of the wrapper}
+      NGINX_ENVSUBST_FILTER: ALLOW
+    volumes:
+      - ./gate.conf.template:/etc/nginx/templates/default.conf.template:ro
+    ports:
+      - "${BIND:-127.0.0.1}:${PORT:-8190}:8080"
+    depends_on: [model]
+    security_opt: ["no-new-privileges:true"]
+    networks: [inside, outside]
+    restart: unless-stopped
+    logging: {driver: json-file, options: {max-size: 10m, max-file: "3"}}
+networks:
+  inside:
+    internal: true      # gate ↔ model
+  outside:

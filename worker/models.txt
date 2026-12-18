@@ -1,0 +1,7 @@
+# The files the worker can fetch: name, bytes, sha256. From one revision of
+# huggingface.co/prithivMLmods/chandra-ocr-2-GGUF (GGUFs of datalab-to/chandra-ocr-2).
+# A file that does not match is not used.
+chandra-ocr-2.F16.gguf 9695791712 d8c910f282ead6da4f339bc649e0c601b46f470af0c41b9c70637bce93eee035
+chandra-ocr-2.Q8_0.gguf 5157833312 6b9ae4e33d7272496267dc957158098b97988fe66198e762e0a60ed76eb4b281
+chandra-ocr-2.Q6_K.gguf 3985527392 9ec7a26c70e5911d733aa97456f6e03129e615e4c5b9fce2a89baa628784cce8
+chandra-ocr-2.mmproj-f16.gguf 675568928 a270372d5d47a36be9fc8bd9b4ef1cd9333a4b2599b21ece9480934d055ae57f
