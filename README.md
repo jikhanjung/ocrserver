@@ -111,6 +111,14 @@ Output JSON shape:
 
 ---
 
+## Remote OCR worker (another machine's GPU)
+
+The deployed wrapper can also send pages to Chandra running on other machines (`OCR_REMOTE_BACKENDS`).
+The worker image is `koprifossillab/chandra-ocr-worker` (llama.cpp; fetches an F16 or Q8_0 GGUF that fits
+the GPU on first start). Install steps, key, registration and checks: [`worker/README.md`](worker/README.md) (Korean).
+
+---
+
 ## Repository layout
 
 ```
@@ -119,6 +127,7 @@ ocrserver/
 ├── entrypoint.sh            # CC-aware dtype dispatcher
 ├── batch_ocr.py             # Batch driver (also usable standalone)
 ├── docker-compose.local.yml # 2-GPU local pattern
+├── worker/                  # Remote OCR worker for another machine's GPU (llama.cpp, see worker/README.md)
 └── docs/
     ├── INSTALL_LOCAL.md     # Host setup (driver, Docker, toolkit)
     └── RUNPOD.md            # RunPod deployment notes
