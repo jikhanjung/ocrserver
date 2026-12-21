@@ -1,5 +1,6 @@
 #!/bin/sh
-# Chandra OCR worker: pick the model for this GPU, fetch it once, serve it.
+# Chandra OCR worker: pick the model for this GPU, fetch it once, serve it, and give the
+# GPU up to other work when asked or when another program starts using it (devlog 078).
 #
 #   (no argument)   serve; fetches what is missing first
 #   fetch           only fetch (e.g. before the container loses its way out)
@@ -9,37 +10,63 @@
 # CHANDRA_QUANT   auto (default) | F16 | Q8_0 | Q6_K
 #                 auto: free GPU memory >= 12 GiB → F16 (the original precision),
 #                 >= 7 GiB → Q8_0 (8-bit, compared in devlog 076: as good as the
-#                 original on its pages); less → refuse. Q6_K only when asked: untested.
+#                 original on its pages); less → wait until there is. Q6_K only when asked: untested.
 # CTX             context: image + prompt + answer (default 18000)
 # API key         /run/secrets/api_key, or API_KEY_FILE, or LLAMA_API_KEY — required
 # CURL_CA_BUNDLE  CA file for the fetch, where the network re-signs HTTPS (mount the
 #                 host's bundle; the files are checked by sha256 all the same)
+#
+# Giving way (0.2.0). The model server runs only while all of these hold; otherwise it is
+# stopped and the GPU memory is free. The wrapper sees /health fail and reads the page it was
+# sending here somewhere else.
+# YIELD_FILE      if this file exists, stop at once (default /run/chandra/yield; mount a host
+#                 directory there, not the file itself). Another job creates it before it needs
+#                 the GPU and removes it when done.
+# OTHERS_MIB      stop when the GPU's used memory grows this much above what it was with our
+#                 model loaded: someone else started (default 1024). Inside a container
+#                 nvidia-smi lists no processes, so memory is all there is to go by.
+# POWER_MAX_W     do not serve while the GPU's power limit is above this (empty: no check).
+#                 The container cannot set the limit; set it on the host (nvidia-smi -pl).
+# UP_AFTER_S      after stopping, start again only when the GPU has been free this long
+#                 (default 300): no yield file, enough free memory, power limit ok.
+# CHECK_S         how often to look (default 2)
 set -eu
 
 REPO=prithivMLmods/chandra-ocr-2-GGUF
 REVISION=abbe13142e5af96a4ebb65b609c510557c38d52f
 MODELS=${MODELS:-/models}
 LIST=/opt/chandra/models.txt
+YIELD_FILE=${YIELD_FILE:-/run/chandra/yield}
+OTHERS_MIB=${OTHERS_MIB:-1024}
+POWER_MAX_W=${POWER_MAX_W:-}
+UP_AFTER_S=${UP_AFTER_S:-300}
+CHECK_S=${CHECK_S:-2}
 say() { echo "chandra-worker: $*" >&2; }
 die() { say "$*"; exit "${2:-1}"; }
 
 field() { awk -v n="$1" -v c="$2" '$1 == n { print $c }' "$LIST"; }
 
-pick() {
+# free and used MiB, the power limit in whole watts, the name: "free used power name"
+gpu() {
+    nvidia-smi --query-gpu=memory.free,memory.used,power.limit,name,memory.total \
+        --format=csv,noheader,nounits -i 0 2>/dev/null | head -1 |
+        awk -F', *' '{ printf "%d %d %d %s, %d MiB\n", $1, $2, $3, $4, $5 }'
+}
+
+need_mib() {   # free memory a model needs to start
+    case $1 in F16) echo 12288 ;; Q8_0) echo 7168 ;; *) echo 6144 ;; esac
+}
+
+pick() {   # $1: free MiB (auto only)
     q=${CHANDRA_QUANT:-auto}
     if [ "$q" != auto ]; then
         [ -n "$(field "chandra-ocr-2.$q.gguf" 2)" ] || die "CHANDRA_QUANT=$q is not one of: F16 Q8_0 Q6_K auto" 64
         echo "$q"; return
     fi
-    free=$(nvidia-smi --query-gpu=memory.free --format=csv,noheader,nounits -i 0 2>/dev/null | head -1 | tr -dc 0-9)
-    [ -n "$free" ] || die "no NVIDIA GPU answers (nvidia-smi). Start with --gpus / the nvidia runtime, or set CHANDRA_QUANT." 69
-    name=$(nvidia-smi --query-gpu=name,memory.total --format=csv,noheader -i 0 2>/dev/null | head -1)
-    if [ "$free" -ge 12288 ]; then q=F16
-    elif [ "$free" -ge 7168 ]; then q=Q8_0
-    else die "GPU 0 ($name) has $free MiB free; Q8_0 needs about 7 GiB. Set CHANDRA_QUANT=Q6_K to try a smaller one (untested)." 69
+    if [ "$1" -ge 12288 ]; then echo F16
+    elif [ "$1" -ge 7168 ]; then echo Q8_0
+    else echo ""
     fi
-    say "GPU 0: $name, $free MiB free → $q"
-    echo "$q"
 }
 
 fetch_one() {
@@ -68,9 +95,16 @@ fetch() {
     fetch_one chandra-ocr-2.mmproj-f16.gguf
 }
 
+g=$(gpu) || true
+[ -n "$g" ] || die "no NVIDIA GPU answers (nvidia-smi). Start with --gpus / the nvidia runtime, or set CHANDRA_QUANT." 69
+pick "${g%% *}" > /dev/null   # a wrong CHANDRA_QUANT stops here
 case "${1:-}" in
-    which) pick; exit 0 ;;
-    fetch) fetch "$(pick)"; exit 0 ;;
+    which|fetch)
+        free=${g%% *}; q=$(pick "$free")
+        [ -n "$q" ] || die "GPU 0 has $free MiB free; Q8_0 needs about 7 GiB. Set CHANDRA_QUANT=Q6_K to try a smaller one (untested)." 69
+        say "GPU 0: $(echo "$g" | cut -d' ' -f4-), $free MiB free → $q"
+        [ "$1" = which ] && { echo "$q"; exit 0; }
+        fetch "$q"; exit 0 ;;
 esac
 
 if [ -f /run/secrets/api_key ]; then key=/run/secrets/api_key
@@ -78,12 +112,100 @@ elif [ -n "${API_KEY_FILE:-}" ]; then key=$API_KEY_FILE
 elif [ -n "${LLAMA_API_KEY:-}" ]; then key=
 else die "no API key: mount one at /run/secrets/api_key (or set API_KEY_FILE / LLAMA_API_KEY)" 64
 fi
-q=$(pick)
-fetch "$q"
-set -- --model "$MODELS/chandra-ocr-2.$q.gguf" --mmproj "$MODELS/chandra-ocr-2.mmproj-f16.gguf" \
-    --alias "chandra-ocr-2-$q" --host 0.0.0.0 --port 8080 \
-    --n-gpu-layers 99 --fit off --ctx-size "${CTX:-18000}" --parallel 1 --cache-ram 0 \
-    --reasoning-format none --reasoning-budget 0 \
-    --no-webui --no-slots --offline ${key:+--api-key-file "$key"} "$@"
-say "serving chandra-ocr-2-$q"
-exec /app/llama-server "$@"
+
+pid=""        # the model server, while it runs
+base=""       # used MiB with our model loaded (the lowest seen while it runs)
+q=""          # the model, once picked
+free_since="" # since when the GPU has been free for us
+stopped=0     # we have stopped at least once: wait UP_AFTER_S before starting again
+why=""        # why we are not serving (logged when it changes)
+
+running() {
+    [ -n "$pid" ] || return 1
+    st=$(awk '{ print $3 }' "/proc/$pid/stat" 2>/dev/null || echo X)
+    [ "$st" != Z ] && [ "$st" != X ]
+}
+
+stop() {   # $1: why
+    say "stopping the model: $1"
+    kill -TERM "$pid" 2>/dev/null || true
+    i=0
+    while running && [ $i -lt 20 ]; do sleep 0.5; i=$((i + 1)); done
+    running && kill -KILL "$pid" 2>/dev/null || true
+    wait "$pid" 2>/dev/null || true
+    pid=""; base=""; free_since=""; stopped=1
+}
+
+trap 'if [ -n "$pid" ]; then kill -TERM "$pid" 2>/dev/null; wait "$pid" 2>/dev/null; fi; exit 0' TERM INT
+
+blocked() {   # $1 free MiB, $2 power W; prints why we may not start, or nothing
+    [ -e "$YIELD_FILE" ] && { echo "$YIELD_FILE exists"; return; }
+    if [ -n "$POWER_MAX_W" ] && [ "$2" -gt "$POWER_MAX_W" ]; then
+        echo "GPU power limit ${2} W is above POWER_MAX_W=${POWER_MAX_W} W (set it on the host: nvidia-smi -pl)"; return
+    fi
+    qq=${q:-$(pick "$1")}
+    [ -n "$qq" ] || { echo "GPU 0 has $1 MiB free; Q8_0 needs 7168 (another program is using it?)"; return; }
+    [ "$1" -ge "$(need_mib "$qq")" ] || echo "GPU 0 has $1 MiB free; $qq needs $(need_mib "$qq")"
+    return 0
+}
+
+while :; do
+    g=$(gpu) || g=""
+    if [ -z "$g" ]; then
+        [ -n "$pid" ] && stop "nvidia-smi does not answer"
+        sleep "$CHECK_S"; continue
+    fi
+    free=$(echo "$g" | cut -d' ' -f1); used=$(echo "$g" | cut -d' ' -f2)
+    power=$(echo "$g" | cut -d' ' -f3); name=$(echo "$g" | cut -d' ' -f4-)
+
+    if [ -n "$pid" ]; then
+        if ! running; then
+            wait "$pid" 2>/dev/null && rc=0 || rc=$?
+            say "the model server ended by itself (exit $rc)"
+            pid=""; base=""; free_since=""; stopped=1
+        elif [ -e "$YIELD_FILE" ]; then
+            stop "$YIELD_FILE exists"
+        elif [ -n "$POWER_MAX_W" ] && [ "$power" -gt "$POWER_MAX_W" ]; then
+            stop "GPU power limit ${power} W is above POWER_MAX_W=${POWER_MAX_W} W"
+        elif curl -fs -o /dev/null --max-time 2 http://127.0.0.1:8080/health; then
+            if [ -z "$base" ] || [ "$used" -lt "$base" ]; then
+                [ -z "$base" ] && say "serving chandra-ocr-2-$q; GPU 0 uses $used MiB with it"
+                base=$used
+            elif [ $((used - base)) -ge "$OTHERS_MIB" ]; then
+                stop "GPU 0 uses $used MiB, $((used - base)) more than with our model alone: another program started"
+            fi
+        fi
+        sleep "$CHECK_S"; continue
+    fi
+
+    now=$(date +%s)
+    b=$(blocked "$free" "$power")
+    if [ -n "$b" ]; then
+        [ "$b" = "$why" ] || say "not serving: $b"
+        why=$b; free_since=""
+        sleep "$CHECK_S"; continue
+    fi
+    [ -n "$free_since" ] || free_since=$now
+    if [ "$stopped" = 1 ] && [ $((now - free_since)) -lt "$UP_AFTER_S" ]; then
+        w="waiting until the GPU has been free for ${UP_AFTER_S} s"
+        [ "$w" = "$why" ] || say "$w"
+        why=$w
+        sleep "$CHECK_S"; continue
+    fi
+    why=""
+
+    if [ -z "$q" ]; then
+        q=$(pick "$free")
+        say "GPU 0: $name, $free MiB free → $q"
+        fetch "$q"
+        continue   # the fetch can take minutes: look at the GPU again first
+    fi
+    say "starting chandra-ocr-2-$q"
+    /app/llama-server --model "$MODELS/chandra-ocr-2.$q.gguf" --mmproj "$MODELS/chandra-ocr-2.mmproj-f16.gguf" \
+        --alias "chandra-ocr-2-$q" --host 0.0.0.0 --port 8080 \
+        --n-gpu-layers 99 --fit off --ctx-size "${CTX:-18000}" --parallel 1 --cache-ram 0 \
+        --reasoning-format none --reasoning-budget 0 \
+        --no-webui --no-slots --offline ${key:+--api-key-file "$key"} "$@" &
+    pid=$!
+    sleep "$CHECK_S"
+done

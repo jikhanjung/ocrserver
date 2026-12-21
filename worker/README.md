@@ -10,13 +10,14 @@ Chandra OCR 2를 GPU 하나로 한 쪽씩 읽는 worker. ocrserver wrapper가 HT
 |---|---|---|
 | 12 GiB 이상 | F16 (원본과 같은 정밀도) | 9.7 GB + 0.7 GB |
 | 7 GiB 이상 | Q8_0 (8비트) | 5.2 GB + 0.7 GB |
-| 그보다 적음 | 시작하지 않는다(`CHANDRA_QUANT=Q6_K`로 억지로 — 시험 안 함) | |
+| 그보다 적음 | 자리가 날 때까지 기다린다(`CHANDRA_QUANT=Q6_K`로 억지로 — 시험 안 함) | |
 
 - `CHANDRA_QUANT=F16|Q8_0|Q6_K`로 직접 고를 수 있다.
 - 받는 곳은 `prithivMLmods/chandra-ocr-2-GGUF`의 한 리비전이고, 파일마다 sha256을 확인한다(`models.txt`). 다음 시작부터는 받지 않는다.
 - 키가 없으면 시작하지 않는다: `/run/secrets/api_key`, `API_KEY_FILE`, `LLAMA_API_KEY` 중 하나. `/health`만 키 없이 열린다.
 - HTTPS를 다시 서명하는 망(KOPRI)에서는 호스트의 CA 묶음을 붙이고 `CURL_CA_BUNDLE`로 가리킨다.
 - `docker run … which`: 고를 모델만 말한다. `… fetch`: 받기만 한다.
+- 0.2.0 부터 GPU 를 다른 작업에 양보한다: 아래 [GPU 를 다른 작업과 나눠 쓰기](#gpu-를-다른-작업과-나눠-쓰기-020).
 
 **모델 라이선스**: Datalab의 modified OpenRAIL-M([MODEL_LICENSE](https://github.com/datalab-to/chandra/blob/master/MODEL_LICENSE)). 연구·개인 용도, 또는 매출·투자 각 200만 달러 이하 조직만 쓸 수 있고, Datalab과 경쟁하는 서비스에는 못 쓴다. 이미지는 모델을 배포하지 않는다. 받는 사람이 이 조건을 따른다.
 
@@ -47,6 +48,7 @@ R=/srv/chandra-ocr-worker
 M=/data/chandra-ocr-worker/models
 sudo mkdir -p $R $M && sudo chown 1000:1000 $M          # 컨테이너가 uid 1000 으로 모델을 쓴다
 sudo chown $USER $R
+mkdir $R/signal                                         # 양보 신호 폴더. 미리 만들어야 한다(없으면 docker 가 root 소유로 만든다)
 cp ocrserver/worker/docker-compose.yml ocrserver/worker/gate.conf.template $R/
 ```
 
@@ -68,6 +70,10 @@ PORT=8190
 ALLOW=<ocrserver 운영 서버의 주소>  # 이 주소만 들어온다. 이 기계에서 본 주소(NAT 뒤라면 바깥 주소)
 MODELS_DIR=/data/chandra-ocr-worker/models
 # CHANDRA_QUANT=Q8_0         # 자동 선택 대신 고정할 때 (auto | F16 | Q8_0 | Q6_K)
+# POWER_MAX_W=150            # GPU 전력 한도가 이보다 높으면 모델을 올리지 않는다(재부팅으로 -pl 이 풀린 경우)
+# SIGNAL_DIR=./signal        # 양보 신호 폴더 (아래)
+# UP_AFTER_S=300             # 양보한 뒤 GPU 가 이만큼 비어 있어야 다시 올라온다
+# OTHERS_MIB=1024            # GPU 사용량이 우리 모델만 있을 때보다 이만큼 늘면 양보
 # WORKER_TAG=0.1.0
 ```
 
@@ -124,9 +130,42 @@ curl -s localhost:8080/api/services | python3 -c 'import json,sys; print(json.lo
 - 키 바꾸기: 2 단계를 다시 하고 `docker compose up -d --force-recreate`, 운영 서버의 `.env` 도 바꾸고 wrapper 를 다시 띄운다.
 - 빼기: 운영 서버 `.env` 에서 그 항목을 지우고 `docker compose up -d --no-deps wrapper`.
 
-## 아직 시험 안 한 것 (12-18)
+## GPU 를 다른 작업과 나눠 쓰기 (0.2.0)
 
-- GPU 메모리를 보고 고르는 부분과 F16 은 실제 GPU 에서 돈 적이 없다. 이미지가 생기기 전에 첫 기계의 GPU 가 고장 났다(Xid 79, 전부하 약 2시간 뒤). 처음 띄우는 기계에서 로그의 `GPU 0: … → F16/Q8_0` 줄과 첫 쪽들을 확인한다.
-- 그 고장 때문에 새 기계는 처음엔 전력 제한을 낮춰(`nvidia-smi -pl`) 돌려 보길 권한다.
+워커는 모델 서버를 직접 켜고 끈다(2초마다 확인). 아래 중 하나라도 해당하면 모델을 내려 GPU 메모리를 모두 비운다. 그동안 `/health` 가 실패하므로 wrapper 는 이 워커에 쪽을 보내지 않고, 읽던 쪽은 다른 곳에서 처음부터 다시 읽는다. 워커 컨테이너는 계속 떠 있다. ocrserver 쪽에서 할 일은 없다: 하루에 여러 번 오르내려도 된다.
+
+| 경우 | 동작 |
+|---|---|
+| `SIGNAL_DIR` 에 `yield` 파일이 있다 | 바로 내린다(시험: 1.4초). 파일이 있는 동안 올라오지 않는다 |
+| GPU 사용량이 우리 모델만 있을 때보다 `OTHERS_MIB`(1,024 MiB) 이상 늘었다 | 다른 프로그램이 시작한 것으로 보고 내린다(시험: 5초). 쪽을 읽는 동안 우리 몫은 약 100 MiB 만 는다 |
+| GPU 전력 한도가 `POWER_MAX_W` 보다 높다 | 올리지 않고 로그만 남긴다. 한도는 호스트에서 건다(`sudo nvidia-smi -pl 150`, 재부팅하면 풀린다) |
+| 남은 메모리가 모델에 모자란다 (F16 12,288 / Q8_0 7,168 MiB) | 올리지 않는다 |
+
+다시 올라오는 것은 위 조건이 모두 풀린 상태가 `UP_AFTER_S`(300초) 이어진 뒤다. 컨테이너가 처음 시작할 때는 기다리지 않는다.
+
+컨테이너 안에서는 `nvidia-smi` 가 다른 프로세스를 보여 주지 않는다(PID 네임스페이스). 그래서 "다른 프로그램"은 메모리 사용량으로만 판단한다. 큰 GPU 에서는 다른 프로그램이 떠 있어도 남은 메모리가 넉넉하면 `UP_AFTER_S` 뒤 다시 올라와 함께 돈다. 8 GB 카드에서는 남은 메모리가 모자라 함께 돌지 않는다.
+
+**다른 작업에서 쓰는 법.** 메모리가 차서 다른 작업이 먼저 죽지 않도록, GPU 를 쓰기 직전에 신호를 세우고 메모리가 빌 때까지 기다린다.
+
+```bash
+SIG=/srv/chandra-ocr-worker/signal
+touch $SIG/yield
+for i in $(seq 60); do                       # 보통 몇 초면 빈다
+    free=$(nvidia-smi --query-gpu=memory.free --format=csv,noheader,nounits -i 0)
+    [ "$free" -ge 6000 ] && break; sleep 1   # 6000: 그 작업에 필요한 MiB
+done
+… GPU 작업 …
+rm -f $SIG/yield                             # 실패해도 지우도록 trap 을 걸어 두면 좋다
+```
+
+`yield` 를 만드는 계정이 `signal/` 에 쓸 수 있어야 한다. 컨테이너는 이 폴더를 읽기만 한다.
+
+## 시험한 것·아직 안 한 것
+
+- **F16 과 자동 선택 (12-21, devlog 078)**: Quadro RTX 8000(48 GB, 남은 29.8 GB)에서 `→ F16` 을 골라 받고 떴다. 쓰는 메모리 약 9.8 GB. RTX 3060 Ti 8 GB 에서는 `→ Q8_0` (12-20).
+- **품질 (devlog 078)**: PDF 글자가 정답인 22쪽에서 F16·Q8_0·운영 vLLM 이 같은 수준이다(단어 오차 3.4% 안팎, 차이는 쪽 한두 개가 만든다). F16 과 Q8_0 은 34쪽 중 대부분 같은 글을 낸다(단어 차이 중앙값 0%). 메모리가 넉넉해도 F16 이 낫다는 근거는 없다.
+- **8 GB 카드의 여유**: 쉬고 있는 RTX 3060 Ti 의 남은 메모리가 7,651 MiB 였다. Q8_0 기준 7,168 MiB 보다 약 480 MiB 많을 뿐이라, 화면을 띄우는 8 GB 카드는 올라오지 못할 수 있다(그때는 기다린다).
+- 첫 기계의 GPU 가 전부하 약 2시간 뒤 버스에서 떨어진 적이 있다(Xid 79, 12-17). 원인은 모른다. 새 기계는 처음엔 전력 제한을 낮춰(`nvidia-smi -pl`) 돌리고 `POWER_MAX_W` 를 건다.
 - RHEL 계열은 CA 묶음이 `/etc/pki/tls/certs/ca-bundle.crt` 다(compose 는 Debian/Ubuntu 경로).
 - 컨테이너는 uid 1000 으로 돈다: `api_key` 와 모델 폴더를 uid 1000 이 읽을 수 있어야 한다.
+- Windows Docker Desktop 은 시험하지 않았다.

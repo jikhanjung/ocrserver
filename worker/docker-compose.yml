@@ -7,22 +7,30 @@
 #   PORT   default 8190
 #   ALLOW  the one address that may connect; anyone else gets 403
 #   MODELS_DIR  where the model files go (default ./models; owned by uid 1000)
+#   SIGNAL_DIR  a directory; while it holds a file "yield" the model is stopped (default ./signal)
+#   POWER_MAX_W do not serve while the GPU power limit is above this (e.g. 150)
+#   OTHERS_MIB, UP_AFTER_S  see entrypoint.sh
 #   api_key (a file, mode 600) is there too.
 # The image is koprifossillab/chandra-ocr-worker (Dockerfile here); it brings no model and
 # fetches the one that fits the GPU into models/ on the first start (entrypoint.sh).
 name: chandra-worker
 services:
   model:
-    image: koprifossillab/chandra-ocr-worker:${WORKER_TAG:-0.1.0}
+    image: koprifossillab/chandra-ocr-worker:${WORKER_TAG:-0.2.0}
     environment:
       CHANDRA_QUANT: ${CHANDRA_QUANT:-auto}   # auto: F16 with >= 12 GiB free, Q8_0 with >= 7 GiB
       CTX: "18000"
       HOME: /tmp
       CURL_CA_BUNDLE: /etc/ssl/host-ca.crt     # the institute re-signs HTTPS
+      # giving the GPU up (0.2.0, see entrypoint.sh): the yield file, another program, the power limit
+      OTHERS_MIB: ${OTHERS_MIB:-1024}
+      POWER_MAX_W: ${POWER_MAX_W:-}
+      UP_AFTER_S: ${UP_AFTER_S:-300}
     user: "1000:1000"
     volumes:
       - ${MODELS_DIR:-./models}:/models        # fetched here on the first start
       - ./api_key:/run/secrets/api_key:ro
+      - ${SIGNAL_DIR:-./signal}:/run/chandra:ro   # another job creates "yield" here: we stop at once
       - /etc/ssl/certs/ca-certificates.crt:/etc/ssl/host-ca.crt:ro
     tmpfs: [/tmp]
     read_only: true
