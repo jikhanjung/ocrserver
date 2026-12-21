@@ -4,7 +4,7 @@
 > - **방금 한 작업**: `worker/entrypoint.sh` 가 모델 서버를 켜고 끈다 — `signal/yield` 파일, 다른 프로그램(메모리 +1 GiB), 전력 한도 초과면 내림, 5분 비면 다시 올림. 이 서버 GPU 0 에서 시험 통과, F16 첫 실행. F16·Q8_0·vLLM 품질 같음(34쪽).
 > - **현재 상태**: 이미지 `koprifossillab/chandra-ocr-worker:0.2.0` = `latest`, paleoserver 쪽이 3459418 에서 빌드·push (12-21, digest `3ae178ce…`; 맨 위 레이어의 entrypoint·models.txt 가 소스와 같음을 확인). paleoserver 는 DiaRUGA 양보 단계를 붙인 뒤 띄운다.
 > - **0.2.1**: 띄울 때 막혀 있었으면 `UP_AFTER_S` 를 기다린다(paleoserver 에서 SAM2 두 단계 사이 1초 틈에 올라오던 것). 소스 push, 빌드·push 는 paleoserver 쪽. paleoserver 는 15:57 KST 부터 0.2.0 으로 쪽을 읽는다.
-> - **곧 해야 할 작업**: 0.2.1 digest 확인(맨 위 레이어 비교). 시험 모델 `/mnt/disk1/chandra-worker-test/` (9.7 GB) 정리 여부.
+> - **0.2.1 이미지**: paleoserver 쪽이 5e966cd 에서 빌드·push (digest `5e58f806…` = `latest`, 맨 위 레이어가 소스와 같음). 12-21 18:08 KST 부터 paleoserver 가 0.2.1 로 돈다. 시험 모델 `/mnt/disk1/chandra-worker-test/` (9.7 GB) 정리 여부.
 
 > **🟢 12-18 원격 OCR worker 이미지를 이 저장소로 (devlog 077)**
 > - **방금 한 작업**: PaperMeister `server/deploy/chandra-worker/` → `worker/`. 이미지 `koprifossillab/chandra-ocr-worker:0.1.0` 그대로(Hub 레이어로 소스 일치 확인). 등록 목록은 라이브 `.env` 에만.
