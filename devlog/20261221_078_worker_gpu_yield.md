@@ -46,3 +46,13 @@ devlog 076 의 34쪽(라틴 12, 키릴 6, 한중일 4, 스캔 9, 키릴 스캔 3
 - 이미지 빌드·push 는 paleoserver 쪽(`koprifossillab/chandra-ocr-worker:0.2.0` + `latest`). 이 서버에서 만든 `local/chandra-ocr-worker:0.2.0-test` 는 시험용, push 하지 않음.
 - 우선 작업 쪽(그쪽 저장소)이 GPU 단계 앞뒤에 `yield` 를 세우고 지우는 몇 줄을 붙인다(README 예시).
 - 시험 모델(F16+mmproj 9.7 GB)은 `/mnt/disk1/chandra-worker-test/` 에 남아 있다.
+
+## 0.2.1 — 띄울 때 막혀 있었으면 기다린다 (같은 날)
+
+paleoserver 첫 실행(12-21 11:42 KST): 띄울 때 SAM2 가 GPU 를 쓰고 있어 `not serving: … 2999 MiB free` 로 기다렸다. 13:09:01 에 슬라이드 하나가 끝나 메모리가 비자 **1초 만에** 모델을 올리기 시작했고, 13:09:06 에 DiaRUGA 가 다음 슬라이드를 시작하며 `yield` 를 만들어 0.6초 만에 내렸다. 해는 없었지만, `yield` 없이 손으로 돌리는 GPU 작업이었다면 그 작업이 메모리 부족으로 죽을 수 있었다.
+
+원인: `UP_AFTER_S` 대기를 "한 번 내린 뒤"에만 걸었다. 띄울 때부터 막혀 있던 경우는 내린 적이 없어 기다리지 않았다. 고침: 어떤 이유로든 "not serving" 이었으면 내린 것과 같이 `UP_AFTER_S` 를 기다린다. GPU 가 바로 비어 있는 첫 시작은 그대로 기다리지 않는다.
+
+시험(이 서버 GPU 0, `UP_AFTER_S=30`): `yield` 가 있는 채로 띄우고 10초 뒤 지움 → 32초 뒤 시작. `yield` 없이 띄움 → 2초 만에 시작.
+
+같은 날 15:57 KST 부터 paleoserver 0.2.0 이 쪽을 읽는다(슬라이드가 끝나 `yield` 가 지워지고 300초 뒤 시작, 모델 포함 GPU 6,125 MiB, 150 W·67 °C). wrapper 는 재시작 없이 1분 안에 다시 붙었다. 첫 3쪽 평균 25초, 모두 ok.

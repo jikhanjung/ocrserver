@@ -1,9 +1,10 @@
 # HANDOFF — 2026-12-21 (원격 worker 0.2.0 GPU 양보 · 원격 OCR worker 이미지 이관 · wrapper 0.3.31 원격 OCR backend · 0.3.30 잘린 쪽 다시 읽기·출력 한도 18,000 · 0.3.29 OCR temperature 0 · 0.3.28 잃어버린 항목 바로 재큐 · 0.3.27 검토 뒤집힌 상자 · 0.3.26 백필 /llm 쉼·학명 추출 재사용 · 0.3.25 검토 학명 사전 신호 · 0.3.24 OCR 검토 /tasks/review · /figures → /tasks · wrapper 0.3.23 /llm 1,800초 · LLM 2×128K·이미지 · 0.3.22 도구 요청 제외 · 0.3.21 참고문헌 스키마 상·하한 · LLM → llama.cpp Qwen4-35B-A3B)
 
-> **🟢 12-21 원격 worker 0.2.0 GPU 양보 (devlog 078)**
+> **🟢 12-21 원격 worker 0.2.0·0.2.1 GPU 양보 (devlog 078)**
 > - **방금 한 작업**: `worker/entrypoint.sh` 가 모델 서버를 켜고 끈다 — `signal/yield` 파일, 다른 프로그램(메모리 +1 GiB), 전력 한도 초과면 내림, 5분 비면 다시 올림. 이 서버 GPU 0 에서 시험 통과, F16 첫 실행. F16·Q8_0·vLLM 품질 같음(34쪽).
 > - **현재 상태**: 이미지 `koprifossillab/chandra-ocr-worker:0.2.0` = `latest`, paleoserver 쪽이 3459418 에서 빌드·push (12-21, digest `3ae178ce…`; 맨 위 레이어의 entrypoint·models.txt 가 소스와 같음을 확인). paleoserver 는 DiaRUGA 양보 단계를 붙인 뒤 띄운다.
-> - **곧 해야 할 작업**: 0.2.0 이 paleoserver 에 깔리면 첫 쪽들과 양보 로그 확인. 시험 모델 `/mnt/disk1/chandra-worker-test/` (9.7 GB) 정리 여부.
+> - **0.2.1**: 띄울 때 막혀 있었으면 `UP_AFTER_S` 를 기다린다(paleoserver 에서 SAM2 두 단계 사이 1초 틈에 올라오던 것). 소스 push, 빌드·push 는 paleoserver 쪽. paleoserver 는 15:57 KST 부터 0.2.0 으로 쪽을 읽는다.
+> - **곧 해야 할 작업**: 0.2.1 digest 확인(맨 위 레이어 비교). 시험 모델 `/mnt/disk1/chandra-worker-test/` (9.7 GB) 정리 여부.
 
 > **🟢 12-18 원격 OCR worker 이미지를 이 저장소로 (devlog 077)**
 > - **방금 한 작업**: PaperMeister `server/deploy/chandra-worker/` → `worker/`. 이미지 `koprifossillab/chandra-ocr-worker:0.1.0` 그대로(Hub 레이어로 소스 일치 확인). 등록 목록은 라이브 `.env` 에만.

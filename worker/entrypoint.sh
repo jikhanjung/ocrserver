@@ -27,7 +27,7 @@
 #                 nvidia-smi lists no processes, so memory is all there is to go by.
 # POWER_MAX_W     do not serve while the GPU's power limit is above this (empty: no check).
 #                 The container cannot set the limit; set it on the host (nvidia-smi -pl).
-# UP_AFTER_S      after stopping, start again only when the GPU has been free this long
+# UP_AFTER_S      after stopping, or not being able to start, start only when the GPU has been free this long
 #                 (default 300): no yield file, enough free memory, power limit ok.
 # CHECK_S         how often to look (default 2)
 set -eu
@@ -117,7 +117,8 @@ pid=""        # the model server, while it runs
 base=""       # used MiB with our model loaded (the lowest seen while it runs)
 q=""          # the model, once picked
 free_since="" # since when the GPU has been free for us
-stopped=0     # we have stopped at least once: wait UP_AFTER_S before starting again
+stopped=0     # we have stopped, or could not start, at least once: wait UP_AFTER_S before starting
+              # (a GPU that just became free may be between two jobs of another program)
 why=""        # why we are not serving (logged when it changes)
 
 running() {
@@ -182,7 +183,7 @@ while :; do
     b=$(blocked "$free" "$power")
     if [ -n "$b" ]; then
         [ "$b" = "$why" ] || say "not serving: $b"
-        why=$b; free_since=""
+        why=$b; free_since=""; stopped=1
         sleep "$CHECK_S"; continue
     fi
     [ -n "$free_since" ] || free_since=$now
