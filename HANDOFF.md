@@ -2,7 +2,7 @@
 
 > **🟢 12-21 원격 worker 0.2.0 GPU 양보 (devlog 078)**
 > - **방금 한 작업**: `worker/entrypoint.sh` 가 모델 서버를 켜고 끈다 — `signal/yield` 파일, 다른 프로그램(메모리 +1 GiB), 전력 한도 초과면 내림, 5분 비면 다시 올림. 이 서버 GPU 0 에서 시험 통과, F16 첫 실행. F16·Q8_0·vLLM 품질 같음(34쪽).
-> - **현재 상태**: 소스만 push. 이미지 `koprifossillab/chandra-ocr-worker:0.2.0` 빌드·push 는 paleoserver 쪽이 한다(연구실 계정). paleoserver worker 는 꺼져 있음.
+> - **현재 상태**: 이미지 `koprifossillab/chandra-ocr-worker:0.2.0` = `latest`, paleoserver 쪽이 3459418 에서 빌드·push (12-21, digest `3ae178ce…`; 맨 위 레이어의 entrypoint·models.txt 가 소스와 같음을 확인). paleoserver 는 DiaRUGA 양보 단계를 붙인 뒤 띄운다.
 > - **곧 해야 할 작업**: 0.2.0 이 paleoserver 에 깔리면 첫 쪽들과 양보 로그 확인. 시험 모델 `/mnt/disk1/chandra-worker-test/` (9.7 GB) 정리 여부.
 
 > **🟢 12-18 원격 OCR worker 이미지를 이 저장소로 (devlog 077)**
