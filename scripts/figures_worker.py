@@ -66,7 +66,7 @@ import pypdfium2 as pdfium
 import requests
 from PIL import Image, ImageDraw
 
-VERSION = "0.3.27"
+VERSION = "0.3.28"
 WRAPPER_URL = os.getenv("WRAPPER_URL", "http://127.0.0.1:8080").rstrip("/")
 TOKEN = os.getenv("FIGURES_WORKER_TOKEN", "")
 PDF_DIR = os.getenv("PDF_DIR", "/srv/ocrserver/data/pdfs")
@@ -452,16 +452,63 @@ def fatal_reason(*texts) -> str | None:
     return None
 
 
+# A login probe answers "ok", "out" (the CLI said we are logged out) or "unknown"
+# (timeout, killed, empty output — e.g. right after an apt upgrade restarted us,
+# 12-24: one empty `codex login status` paused all ten workers for 12 h). Only
+# "out" on every try counts as logged out; "unknown" lets the item run, and a
+# real logout still shows up as a fatal marker in the CLI's own output.
+LOGIN_TRIES = int(os.getenv("FIGURES_LOGIN_TRIES", "3"))
+LOGIN_RETRY_S = float(os.getenv("FIGURES_LOGIN_RETRY_S", "20"))
+LOGIN_RECHECK_S = float(os.getenv("FIGURES_LOGIN_RECHECK_S", "300"))
+LOGIN_PAUSE_MARKERS = ("login required", "not logged in", "please run /login")
+
+
+def _codex_login_probe() -> tuple[str, str]:
+    code, out, err = _run([CODEX_BIN, "login", "status"], None, 30)
+    txt = _strip_noise((out or "") + (err or "")).strip()
+    if code == 0 and "logged in using chatgpt" in txt.lower():
+        return "ok", txt
+    if code is None or code < 0 or not txt:
+        return "unknown", f"exit {code}, output {txt[:120]!r}"
+    return "out", txt
+
+
+def _claude_login_probe() -> tuple[str, str]:
+    code, out, err = _run([CLAUDE_BIN, "auth", "status"], None, 60)
+    txt = _strip_noise((out or "") + (err or "")).strip()
+    if code is None or code < 0:
+        return "unknown", f"exit {code}"
+    try:
+        d = json.loads(out or "")
+    except Exception:
+        return "unknown", f"exit {code}, output {txt[:120]!r}"
+    return ("ok" if d.get("loggedIn") else "out"), txt
+
+
+def _login_verdict(probe, label: str) -> str | None:
+    """Ask up to LOGIN_TRIES times; logged out only if every answer says so."""
+    seen, last = [], ""
+    for i in range(LOGIN_TRIES):
+        verdict, txt = probe()
+        if verdict == "ok":
+            if seen:
+                log(f"{label} login check ok after {seen}")
+            return None
+        seen.append(verdict)
+        last = txt
+        end = time.monotonic() + (LOGIN_RETRY_S if i + 1 < LOGIN_TRIES else 0)
+        while not _stop and time.monotonic() < end:  # not _sleep(): no status post mid-item
+            time.sleep(min(5, end - time.monotonic()))
+    if all(v == "out" for v in seen):
+        return f"{label} login required: " + last[:200]
+    log(f"{label} login check inconclusive {seen} ({last[:120]}) — running the item anyway")
+    return None
+
+
 def check_login() -> str | None:
     if not shutil.which(CODEX_BIN):
         return "Codex CLI not found"
-    code, out, err = _run([CODEX_BIN, "login", "status"], None, 30)
-    txt = (out or "") + (err or "")
-    if code is None:
-        return None  # timeout on the status probe alone is not proof of anything
-    if code or "logged in using chatgpt" not in txt.lower():
-        return "ChatGPT login required: " + _strip_noise(txt).strip()[:200]
-    return None
+    return _login_verdict(_codex_login_probe, "ChatGPT")
 
 
 def run_codex(cwd: str, prompt: str, schema: dict, images: list, model: str, effort: str,
@@ -584,17 +631,46 @@ def check_claude_login() -> str | None:
         return None
     if not os.path.exists(CLAUDE_BIN) and not shutil.which(CLAUDE_BIN):
         return f"Claude CLI not found ({CLAUDE_BIN})"
-    code, out, err = _run([CLAUDE_BIN, "auth", "status"], None, 60)
-    if code is None:
-        return None
-    try:
-        ok = bool(json.loads(out or "{}").get("loggedIn"))
-    except Exception:
-        ok = False
-    if not ok:
-        return "Claude login required: " + _strip_noise((out or "") + (err or "")).strip()[:200]
-    _claude_login_ok_until = time.time() + 600
-    return None
+    reason = _login_verdict(_claude_login_probe, "Claude")
+    if reason is None:
+        _claude_login_ok_until = time.time() + 600
+    return reason
+
+
+def _is_login_pause(reason) -> bool:
+    r = (reason or "").lower()
+    return any(m in r for m in LOGIN_PAUSE_MARKERS)
+
+
+_next_recheck = 0.0
+
+
+def maybe_auto_resume(w: dict) -> None:
+    """While the wrapper holds a login pause, re-probe every LOGIN_RECHECK_S; a
+    clear "ok" asks the wrapper to lift that pause (usage-limit pauses and real
+    logouts stay until POST /figures/worker/resume)."""
+    global _next_recheck
+    if time.monotonic() < _next_recheck:
+        return
+    todo = []
+    if w.get("state") == "paused" and _is_login_pause(w.get("paused_reason")):
+        todo.append(("codex", _codex_login_probe))
+    if _is_login_pause(w.get("claude_paused_reason")):
+        todo.append(("claude", _claude_login_probe))
+    if not todo:
+        return
+    _next_recheck = time.monotonic() + LOGIN_RECHECK_S
+    for engine, probe in todo:
+        verdict, txt = probe()
+        if verdict != "ok":
+            log(f"{engine} login pause: recheck says {verdict} ({txt[:120]}) — still paused")
+            continue
+        try:
+            r = api("POST", "/internal/figures/worker/autoresume",
+                    json={"worker_id": WORKER_ID, "engine": engine, "detail": txt[:200]}, timeout=30)
+            log(f"{engine} login ok again → wrapper {'lifted the pause' if r.get('cleared') else 'kept its state'}")
+        except Exception as e:
+            log(f"autoresume post failed: {e}")
 
 
 def review_page_image(doc, page: int) -> Image.Image:
@@ -1057,6 +1133,7 @@ def main() -> int:
             w = c.get("worker") or {}
             if w.get("state") == "paused":
                 log(f"paused by wrapper: {w.get('paused_reason')} — waiting for /figures/worker/resume")
+            maybe_auto_resume(w)
             _sleep(POLL_INTERVAL, "idle")
             continue
         log(f"claim {item['kind']} {item['key']} job={item['job_id'][:8]} attempt={item['attempt']} client={item['client_id']}")

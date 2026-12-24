@@ -25,7 +25,7 @@ PDF 파일을 받아 페이지별 OCR을 수행하고 결과를 반환하는 비
 | `GET` | `/api/services` | 백엔드 헬스 + OCR backend 가용성/권장 동시성 |
 | `POST` | `/tasks/review` | OCR 검토 잡 제출 (PDF + OCR JSON) (아래 "OCR 검토 API") |
 | `GET` | `/tasks/review/{job_id}` | 검토 상태·판정·고친 OCR JSON |
-| `GET` | `/healthz` | wrapper 자신의 상태 — `{"status": "ok"\|"degraded"\|"unhealthy", "version", "role", "jobs", "figure_items": {상태: 수}}`. ok·degraded 200, unhealthy(DB 실패) 503. 형제 repo 와 같은 계약 |
+| `GET` | `/healthz` | wrapper 자신의 상태 — `{"status": "ok"\|"degraded"\|"unhealthy", "version", "role", "jobs", "figure_items": {상태: 수}}`. 도판·검토 워커가 정지 중이면 `figures_worker_paused: {paused_reason, paused_at, claude_paused_reason, claude_paused_at}` 가 더 붙는다(0.3.32, 정지가 없으면 키 없음, `status` 는 그대로). ok·degraded 200, unhealthy(DB 실패) 503. 형제 repo 와 같은 계약 |
 
 ---
 
@@ -473,7 +473,7 @@ wrapper 는 접수·큐·결과 저장만 한다. 프롬프트와 결과 JSON �
 | `GET` | `/api/figures` | 대시보드 요약 (워커 상태·큐·24h 호출·마지막 오류) |
 | `GET` | `/api/figures/items?status=&kind=&client_id=&limit=` | 항목 목록 — 진행·대기 먼저, 그다음 최근 완료 순. 항목마다 쪽수·시도·경과·토큰·결과 요약(link: 도판/항목/skipped, panels: 패널 수, detect: 도판/dismiss)·오류 |
 | `GET` | `/figures` | **큐 페이지** (HTML, 30초 자동 갱신) — 워커 상태, 진행/대기/완료 수, 편당 평균과 남은 시간 추정, 항목 표 |
-| `POST` | `/internal/figures/*` | 워커 전용 (claim · heartbeat · result · **release**(종료 시 즉시 재큐, 시도 환불) · worker/status · workspace). `X-Worker-Token` + nginx 에서 loopback·docker 브리지만 허용 |
+| `POST` | `/internal/figures/*` | 워커 전용 (claim · heartbeat · result · **release**(종료 시 즉시 재큐, 시도 환불) · worker/status · **worker/autoresume**(0.3.32, 로그인 정지만 해제) · workspace). `X-Worker-Token` + nginx 에서 loopback·docker 브리지만 허용 |
 
 ### POST /figures/{kind}
 
@@ -498,7 +498,11 @@ wrapper 는 접수·큐·결과 저장만 한다. 프롬프트와 결과 JSON �
 - 항목 상태: `queued` → `processing` → `done` | `failed`(시도 3회 소진) | `budget_exhausted`(세션 상한) | `cancelled`.
   잡 상태: `queued` | `processing` | `done` | `done_with_errors` | `failed` | `cancelled`.
 - 워커의 치명 오류(로그인 만료·CLI 없음·사용량 한도)는 **시도로 세지 않고** 항목을 큐로 되돌리며 워커를
-  `paused` 로 둔다. `GET` 응답의 `worker.state`·`paused_reason` 으로 보인다. 해제는 `/figures/worker/resume`.
+  `paused` 로 둔다. `GET` 응답의 `worker.state`·`paused_reason` 으로 보인다. 해제는 `POST /figures/worker/resume`.
+- 로그인 판정(워커 0.3.28): `codex login status`·`claude auth status` 를 20초 간격 3회까지 묻고, 세 번 모두
+  "로그아웃" 이라고 답할 때만 치명으로 본다. 출력 없음·시간 초과처럼 판정할 수 없는 답은 정지 사유가 되지 않는다.
+  로그인 사유로 정지된 동안 워커는 5분마다 다시 확인하고, 정상이면 `POST /internal/figures/worker/autoresume
+  {engine: codex|claude}` 로 그 정지를 스스로 푼다. 사용량 한도·CLI 없음 정지는 여전히 `/figures/worker/resume` 으로만 풀린다.
 - 호출 간격 `FIGURES_MIN_INTERVAL`(기본 300 s) 은 워커가 지키고 서버는 알려만 준다.
 - 결과 TTL 30일, 작업 폴더 TTL 7일 (기동 시 정리). 진실의 원천은 클라이언트 DB.
 

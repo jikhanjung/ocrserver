@@ -780,6 +780,53 @@ async def worker_resume():
     return await _worker_view()
 
 
+_LOGIN_PAUSE_MARKERS = ("login required", "not logged in", "please run /login")
+
+
+def _is_login_pause(reason) -> bool:
+    r = (reason or "").lower()
+    return any(m in r for m in _LOGIN_PAUSE_MARKERS)
+
+
+@_route(["POST"], "/internal/figures/worker/autoresume")
+async def worker_autoresume(payload: dict, x_worker_token: str | None = Header(None)):
+    """A worker re-probed its CLI login and got a clear "logged in" (0.3.32,
+    after the 12-24 12-hour pause on one empty `codex login status`). Lift the
+    named pause only if it is a login pause; usage-limit pauses still need
+    POST /figures/worker/resume."""
+    _auth(x_worker_token)
+    engine = payload.get("engine")
+    row = await _worker_row()
+    db = _db()
+    cleared = False
+    if engine == "claude" and _is_login_pause(row.get("claude_paused_reason")):
+        await db.execute("UPDATE figure_worker SET claude_paused_reason=NULL, claude_paused_at=NULL "
+                         "WHERE id=1 AND claude_paused_reason=?", (row.get("claude_paused_reason"),))
+        cleared = True
+    elif engine == "codex" and row.get("state") == "paused" and _is_login_pause(row.get("paused_reason")):
+        await db.execute("UPDATE figure_worker SET state='idle', paused_reason=NULL, paused_at=NULL "
+                         "WHERE id=1 AND paused_reason=?", (row.get("paused_reason"),))
+        cleared = True
+    if cleared:
+        await db.commit()
+        print(f"[figures] autoresume: {engine} login pause lifted by {payload.get('worker_id')} "
+              f"({(payload.get('detail') or '')[:120]})", flush=True)
+    return {"cleared": cleared, "worker": await _worker_view()}
+
+
+async def pause_summary() -> dict | None:
+    """For /healthz: the worker pauses, or None when nothing is paused."""
+    row = await _worker_row()
+    out = {}
+    if row.get("state") == "paused":
+        out["paused_reason"] = row.get("paused_reason")
+        out["paused_at"] = row.get("paused_at")
+    if row.get("claude_paused_reason"):
+        out["claude_paused_reason"] = row.get("claude_paused_reason")
+        out["claude_paused_at"] = row.get("claude_paused_at")
+    return out or None
+
+
 # ── dashboard summary ─────────────────────────────────────────────────────────
 
 @_route(["GET"], "/api/figures")

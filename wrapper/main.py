@@ -1341,6 +1341,9 @@ async def healthz():
                 body["jobs"] = (await cur.fetchone())[0]
             async with conn.execute("SELECT status, COUNT(*) FROM figure_items GROUP BY status") as cur:
                 body["figure_items"] = {r[0]: r[1] for r in await cur.fetchall()}
+            paused = await figures.pause_summary()
+            if paused:  # figures/review worker paused (0.3.32) — serving goes on, so status stays
+                body["figures_worker_paused"] = paused
     except Exception as e:
         body.update(status="unhealthy", error=str(e))
         return Response(json.dumps(body, ensure_ascii=False), status_code=503, media_type="application/json")

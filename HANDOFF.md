@@ -1,4 +1,9 @@
-# HANDOFF — 2026-12-21 (원격 worker 0.2.0 GPU 양보 · 원격 OCR worker 이미지 이관 · wrapper 0.3.31 원격 OCR backend · 0.3.30 잘린 쪽 다시 읽기·출력 한도 18,000 · 0.3.29 OCR temperature 0 · 0.3.28 잃어버린 항목 바로 재큐 · 0.3.27 검토 뒤집힌 상자 · 0.3.26 백필 /llm 쉼·학명 추출 재사용 · 0.3.25 검토 학명 사전 신호 · 0.3.24 OCR 검토 /tasks/review · /figures → /tasks · wrapper 0.3.23 /llm 1,800초 · LLM 2×128K·이미지 · 0.3.22 도구 요청 제외 · 0.3.21 참고문헌 스키마 상·하한 · LLM → llama.cpp Qwen4-35B-A3B)
+# HANDOFF — 2026-12-24 (wrapper 0.3.32·작업자 0.3.28 로그인 정지 자동 해제 · 리부팅 뒤 review 가 NVMe 에 쓰인 일 · 원격 worker 0.2.0 GPU 양보 · 원격 OCR worker 이미지 이관 · wrapper 0.3.31 원격 OCR backend · 0.3.30 잘린 쪽 다시 읽기·출력 한도 18,000 · 0.3.29 OCR temperature 0 · 0.3.28 잃어버린 항목 바로 재큐 · 0.3.27 검토 뒤집힌 상자 · 0.3.26 백필 /llm 쉼·학명 추출 재사용 · 0.3.25 검토 학명 사전 신호 · 0.3.24 OCR 검토 /tasks/review · /figures → /tasks · wrapper 0.3.23 /llm 1,800초 · LLM 2×128K·이미지 · 0.3.22 도구 요청 제외 · 0.3.21 참고문헌 스키마 상·하한 · LLM → llama.cpp Qwen4-35B-A3B)
+
+> **🟢 12-24 wrapper 0.3.32 · figures_worker 0.3.28 (devlog 079)**
+> - **방금 한 작업**: (1) 12-23 리부팅 때 Docker 가 HDD 마운트보다 1초 먼저 떠서 wrapper 의 `/review`·`/backup` 이 NVMe 에 붙었다. 그 결과 review 383건이 `review input missing`. 입력 1,240개를 HDD 로 옮기고 wrapper 를 다시 만들었다. 사용자가 `docker.service.d/wait-disk1.conf`(`RequiresMountsFor=/mnt/disk1`)를 넣었다. (2) apt upgrade 로 작업자가 재시작된 뒤 `codex login status` 가 한 번 빈 출력으로 실패해 12시간 정지했다. 이제 로그인 확인은 3회 묻고, 로그인 정지는 5분마다 다시 확인해 스스로 푼다(`/internal/figures/worker/autoresume`). `/healthz` 에 `figures_worker_paused`.
+> - **현재 상태**: wrapper 0.3.32 12-24 13:51 UTC 배포. 작업자 10개 0.3.28 13:57 UTC. llmwrapper 는 0.3.31 그대로(idle gap 에 교체). Hub push 안 함. 커널 7.0.0-56·libc6 업그레이드로 리부팅 대기 중.
+> - **곧 해야 할 작업**: 리부팅 뒤 `docker exec ocrserver-wrapper-1 df /review` 가 `/dev/sda` 인지 확인(HDD 대기 설정이 처음 적용되는 부팅). 진짜 로그인 만료 때 자동 해제가 맞게 도는지는 아직 실제로 못 봤다.
 
 > **🟢 12-21 원격 worker 0.2.0·0.2.1 GPU 양보 (devlog 078)**
 > - **방금 한 작업**: `worker/entrypoint.sh` 가 모델 서버를 켜고 끈다 — `signal/yield` 파일, 다른 프로그램(메모리 +1 GiB), 전력 한도 초과면 내림, 5분 비면 다시 올림. 이 서버 GPU 0 에서 시험 통과, F16 첫 실행. F16·Q8_0·vLLM 품질 같음(34쪽).
