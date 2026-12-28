@@ -1,8 +1,13 @@
-# HANDOFF — 2026-12-24 (wrapper 0.3.32·작업자 0.3.28 로그인 정지 자동 해제 · 리부팅 뒤 review 가 NVMe 에 쓰인 일 · 원격 worker 0.2.0 GPU 양보 · 원격 OCR worker 이미지 이관 · wrapper 0.3.31 원격 OCR backend · 0.3.30 잘린 쪽 다시 읽기·출력 한도 18,000 · 0.3.29 OCR temperature 0 · 0.3.28 잃어버린 항목 바로 재큐 · 0.3.27 검토 뒤집힌 상자 · 0.3.26 백필 /llm 쉼·학명 추출 재사용 · 0.3.25 검토 학명 사전 신호 · 0.3.24 OCR 검토 /tasks/review · /figures → /tasks · wrapper 0.3.23 /llm 1,800초 · LLM 2×128K·이미지 · 0.3.22 도구 요청 제외 · 0.3.21 참고문헌 스키마 상·하한 · LLM → llama.cpp Qwen4-35B-A3B)
+# HANDOFF — 2026-12-28 (업로드 PDF HDD 로 · 임베딩 서비스 Qwen3-Embedding-4B · wrapper 0.3.32·작업자 0.3.28 로그인 정지 자동 해제 · 리부팅 뒤 review 가 NVMe 에 쓰인 일 · 원격 worker 0.2.0 GPU 양보 · 원격 OCR worker 이미지 이관 · wrapper 0.3.31 원격 OCR backend · 0.3.30 잘린 쪽 다시 읽기·출력 한도 18,000 · 0.3.29 OCR temperature 0 · 0.3.28 잃어버린 항목 바로 재큐 · 0.3.27 검토 뒤집힌 상자 · 0.3.26 백필 /llm 쉼·학명 추출 재사용 · 0.3.25 검토 학명 사전 신호 · 0.3.24 OCR 검토 /tasks/review · /figures → /tasks · wrapper 0.3.23 /llm 1,800초 · LLM 2×128K·이미지 · 0.3.22 도구 요청 제외 · 0.3.21 참고문헌 스키마 상·하한 · LLM → llama.cpp Qwen4-35B-A3B)
+
+> **🟢 12-28 업로드 PDF 를 HDD 로 (devlog 081) · 12-25 임베딩 서비스 (devlog 080)**
+> - **방금 한 작업**: (1) `data/pdfs`(103 GB) → `/mnt/disk1/ocrserver/data_pdfs`. wrapper·llmwrapper 는 그 폴더를 `/data/pdfs` 로 따로 bind(`create_host_path: false`), 워커 유닛 `PDF_DIR` 변경(사용자 sudo). 원본 삭제 끝, 루트 디스크 여유 35 → 138 GB. (2) compose `embed`(profile embed, GPU 1, vLLM pooling, Qwen3-Embedding-4B, 1024차원) + nginx `/embed/`. 긴 입력 처리 중 엔진이 죽고 멈춰서 입력 2048 토큰 상한·chunked prefill 끔. healthcheck 를 실제 임베딩으로, 사용자 crontab `*/2` 의 `embed-watchdog.sh` 가 unhealthy 면 재시작.
+> - **현재 상태**: wrapper·llmwrapper 0.3.32 (llmwrapper 도 12-24 리부팅 뒤 교체됨, 리부팅·HDD 대기 확인 끝). embed 가 GPU 1 에서 PaperMeister 백필을 받는 중(클라이언트가 k=1.0 으로 늦춤, 완료 예상 12-29~30). 감시 로그 `/srv/ocrserver/data/embed-watchdog.log` 는 12-28 까지 비어 있음(재시작 0).
+> - **곧 해야 할 작업**: 백필 동안 review 속도(llmwrapper `llm_requests`)와 감시 로그 보기. review 가 같은 클라이언트의 오래된 panels 작업 뒤에서 기다리는 일(devlog 080 §5)은 사용자가 그대로 두기로 함.
 
 > **🟢 12-24 wrapper 0.3.32 · figures_worker 0.3.28 (devlog 079)**
 > - **방금 한 작업**: (1) 12-23 리부팅 때 Docker 가 HDD 마운트보다 1초 먼저 떠서 wrapper 의 `/review`·`/backup` 이 NVMe 에 붙었다. 그 결과 review 383건이 `review input missing`. 입력 1,240개를 HDD 로 옮기고 wrapper 를 다시 만들었다. 사용자가 `docker.service.d/wait-disk1.conf`(`RequiresMountsFor=/mnt/disk1`)를 넣었다. (2) apt upgrade 로 작업자가 재시작된 뒤 `codex login status` 가 한 번 빈 출력으로 실패해 12시간 정지했다. 이제 로그인 확인은 3회 묻고, 로그인 정지는 5분마다 다시 확인해 스스로 푼다(`/internal/figures/worker/autoresume`). `/healthz` 에 `figures_worker_paused`.
-> - **현재 상태**: wrapper 0.3.32 12-24 13:51 UTC 배포. 작업자 10개 0.3.28 13:57 UTC. llmwrapper 는 0.3.31 그대로(idle gap 에 교체). Hub push 안 함. 커널 7.0.0-56·libc6 업그레이드로 리부팅 대기 중.
+> - **현재 상태**: wrapper 0.3.32 12-24 13:51 UTC 배포. 작업자 10개 0.3.28 13:57 UTC. llmwrapper 도 12-24 리부팅 뒤 0.3.32. Hub push 안 함(Hub 는 0.3.31 까지). 리부팅 끝.
 > - **곧 해야 할 작업**: 리부팅 뒤 `docker exec ocrserver-wrapper-1 df /review` 가 `/dev/sda` 인지 확인(HDD 대기 설정이 처음 적용되는 부팅). 진짜 로그인 만료 때 자동 해제가 맞게 도는지는 아직 실제로 못 봤다.
 
 > **🟢 12-21 원격 worker 0.2.0·0.2.1 GPU 양보 (devlog 078)**

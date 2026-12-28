@@ -34,6 +34,13 @@ services:
       REVIEW_BACKFILL_SCREEN_PAUSE: "${REVIEW_BACKFILL_SCREEN_PAUSE:-1.0}"  # backfill 1차 거르기의 /llm 요청 사이 쉼(초), 0.3.26
     volumes:
       - ./data:/data
+      # PDF 원본은 HDD (12-28, NVMe 여유 확보). HDD 가 안 붙은 채 뜨면 NVMe 에 빈 폴더를
+      # 만들지 않고 컨테이너 생성이 실패하게 create_host_path: false.
+      - type: bind
+        source: /mnt/disk1/ocrserver/data_pdfs
+        target: /data/pdfs
+        bind:
+          create_host_path: false
       # 호스트 워커는 /srv/ocrserver/review (→ 같은 디렉터리 symlink) 로 읽는다.
       - /mnt/disk1/ocrserver/review:/review
       - ./docker-compose.yml:/etc/ocrserver-compose.yml:ro
@@ -55,6 +62,13 @@ services:
       LLM_DB_PATH: /data/llmserver.db
     volumes:
       - ./data:/data
+      # PDF 원본은 HDD (12-28, NVMe 여유 확보). HDD 가 안 붙은 채 뜨면 NVMe 에 빈 폴더를
+      # 만들지 않고 컨테이너 생성이 실패하게 create_host_path: false.
+      - type: bind
+        source: /mnt/disk1/ocrserver/data_pdfs
+        target: /data/pdfs
+        bind:
+          create_host_path: false
     depends_on:
       - llm
     restart: unless-stopped

@@ -31,7 +31,8 @@ User=jikhanjung
 Group=jikhanjung
 EnvironmentFile=/srv/ocrserver/.env
 Environment=WRAPPER_URL=http://127.0.0.1:8080
-Environment=PDF_DIR=/srv/ocrserver/data/pdfs
+# PDF 원본은 HDD (12-28, devlog 081). wrapper 는 같은 폴더를 /data/pdfs 로 마운트한다.
+Environment=PDF_DIR=/mnt/disk1/ocrserver/data_pdfs
 # /srv/ocrserver/figure_ws is a symlink to /mnt/disk1/ocrserver/figure_ws (HDD) since 2026-10-23 (devlog 054)
 Environment=FIGURES_WS_DIR=/srv/ocrserver/figure_ws
 Environment=PATH=/usr/local/bin:/usr/bin:/bin
