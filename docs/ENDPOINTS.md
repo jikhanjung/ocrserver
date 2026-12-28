@@ -51,6 +51,7 @@ curl -s -X POST $BASE/ocr -F "file=@doc.pdf" -F "client_id=myapp"
      │
      ├─ /ocr, /api/, /          → wrapper (FastAPI, Job 관리)
      ├─ /llm/                   → llmwrapper → llm (llama.cpp, Qwen4-35B-A3B)
+     ├─ /embed/                 → embed (vLLM pooling, Qwen3-Embedding-4B)
      └─ /health, /v1/*          → chandra-a (vLLM, Chandra OCR)
 ```
 
@@ -292,6 +293,24 @@ resp = llm.chat.completions.create(
     extra_body={"chat_template_kwargs": {"enable_thinking": False}},
 )
 print(resp.choices[0].message.content)
+```
+
+---
+
+## 2-1. 임베딩 — Qwen3-Embedding-4B
+
+OpenAI 호환 `/v1/embeddings`. nginx `/embed/` 가 앞부분을 떼고 `embed:8000/` 로 보낸다 (devlog 080).
+compose 의 `embed` 서비스(`profiles: [embed]`, GPU 1 에 Qwen 과 함께)가 켜져 있을 때만 살아 있다.
+
+- 모델 이름 `Qwen/Qwen3-Embedding-4B`. `dimensions` 로 차원을 줄일 수 있다(예: 1024). 결과는 L2 정규화돼 있다.
+- 입력 하나는 **2,048 토큰까지**. 넘으면 400 이다. 클라이언트가 자르거나 `truncate_prompt_tokens` 를 보낸다.
+- 질의에 붙이는 instruction(`Instruct: …\nQuery: …`)은 클라이언트가 직접 붙인다. 문서 쪽은 그대로 보낸다.
+- 대량 백필은 `"priority": 10` 을 넣는다. 질의는 넣지 않는다(0). 숫자가 작을수록 먼저라, 백필 중에도 질의가 1초 안에 돌아온다.
+- 인증 없음 (`/ocr`·`/llm` 과 같은 내부망 전제).
+
+```bash
+curl -s http://localhost:8080/embed/v1/embeddings -H 'Content-Type: application/json' \
+  -d '{"model":"Qwen/Qwen3-Embedding-4B","input":["trilobite cephalon"],"dimensions":1024}'
 ```
 
 ---

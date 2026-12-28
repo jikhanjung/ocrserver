@@ -147,3 +147,47 @@ services:
       retries: 60
       start_period: 900s
     restart: unless-stopped
+
+  # 임베딩 (PaperMeister 하이브리드 검색): Qwen3-Embedding-4B, vLLM pooling, GPU 1 에 Qwen 과 함께 (+10.1 GB).
+  # 따로 켠다: docker compose --profile embed up -d embed. nginx /embed/ → /v1/embeddings.
+  # 백필은 "priority": 10 (질의는 0) — 묶음 2048 + priority 라야 백필 중 질의가 1초 안 (devlog 080).
+  # 12-25 17:30·17:35 UTC: 긴 입력(~6K 토큰)을 여러 번에 나눠 처리하던 중 CUDA illegal memory access 로 엔진이 두 번 죽고,
+  # 세 번째에는 멈췄다 → 입력 상한 2048 토큰 + 나눠 처리(chunked prefill)·prefix cache 끔. 2048 넘는 입력은 400.
+  # 이미지는 chandra 이미지를 다시 쓴다 (같은 vLLM 0.21.0; upstream 이미지 32 GB 를 새로 받지 않으려고).
+  embed:
+    profiles: [embed]
+    image: honestjung/ocrserver:0.1.2
+    entrypoint: ["python3", "-m", "vllm.entrypoints.openai.api_server"]
+    command: >-
+      --model /model
+      --served-model-name Qwen/Qwen3-Embedding-4B
+      --runner pooling
+      --dtype float16
+      --gpu-memory-utilization ${EMBED_GPU_UTIL:-0.22}
+      --max-model-len 2048
+      --max-num-batched-tokens 2048
+      --no-enable-chunked-prefill
+      --no-enable-prefix-caching
+      --scheduling-policy priority
+      --hf-overrides '{"is_matryoshka": true}'
+      --host 0.0.0.0
+      --port 8000
+    environment:
+      HF_HUB_OFFLINE: "1"
+    volumes:
+      - /mnt/disk1/llm_models/qwen3-embedding-4b:/model:ro  # HDD, rev 5cf2132a
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              device_ids: ['${EMBED_GPU:-1}']
+              capabilities: [gpu]
+    healthcheck:
+      # /health 는 엔진이 멈춰도 200 이라(12-25) 실제 임베딩 한 단어로 본다. unhealthy → 사용자 crontab 의 embed-watchdog.sh 가 재시작.
+      test: ["CMD-SHELL", "curl -sf -m 20 -o /dev/null -H 'Content-Type: application/json' -d '{\"model\":\"Qwen/Qwen3-Embedding-4B\",\"input\":[\"ping\"]}' http://localhost:8000/v1/embeddings"]
+      interval: 60s
+      timeout: 25s
+      retries: 3
+      start_period: 300s
+    restart: unless-stopped
