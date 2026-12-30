@@ -41,7 +41,7 @@ Content-Type: multipart/form-data
 
 | 필드 | 타입 | 필수 | 설명 |
 |---|---|---|---|
-| `file` | binary | ✓ | PDF 파일 (최대 500MB, nginx `client_max_body_size`) |
+| `file` | binary | ✓ | PDF 파일 (최대 1 GiB, nginx `client_max_body_size 1100m`, 12-30). 1 GiB 파일은 답이 오기까지 10~20초 걸릴 수 있다(nginx 대기 120초) |
 | `client_id` | string | – | 호출자 식별자. 미지정 시 dedup 키는 NULL. 헤더 대신 사용 가능 |
 | `total_pages` | int | – | 페이지 수 힌트. 주면 첫 폴링부터 `total_pages`가 채워져 클라이언트가 큐 크기를 잡을 수 있다. 없거나 0 이하면 서버가 PDF를 파싱해 센다. 값이 틀려도 렌더 시점에 실제 값으로 덮어써진다 |
 | `force` | bool | – | `true`면 **dedup을 완전히 건너뛰고** 새 job_id로 다시 OCR한다. 아래 **강제 재처리** 참조. 기본 `false` |
@@ -592,7 +592,7 @@ OCR 결과에서 **같은 문서 안 다른 곳과 어긋나는 단어**(오인�
 - 같은 PDF·같은 페이지 텍스트·같은 `review_version` 으로 끝난 잡이 있으면(그리고 그 파일이 남아 있으면) 그 잡을
   `{"job_id", "status": "done", "reused": true}` 로 돌려준다 (편의일 뿐, 비용은 아래 판정 캐시가 줄인다).
 - 400: `file` 이 PDF 아님 / `ocr_json` 없음·JSON 아님·`pages` 비었음·`page` 가 0 이상 정수 아님·중복 / 모르는 `priority`·`profile`.
-- 업로드 상한: nginx 500 MB, 필드당 `REVIEW_MAX_UPLOAD_MB`(512).
+- 업로드 상한: nginx 1100m, 필드당 `REVIEW_MAX_UPLOAD_MB`(compose 기본 1100, 코드 기본 512). PDF 1 GiB 까지 (12-30).
 
 **`review_version`** = `<judge_version>/<filter_version>/<profile id>[/<taxa snapshot>]`
 (0.3.25: `j1/f2/default@1` 또는 `j1/f2/default@1+paleo@1/scoda-20261215`; 0.3.24 는 `j1/f1/…`).

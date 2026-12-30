@@ -32,6 +32,7 @@ services:
       REVIEW_TTL_DAYS: "${REVIEW_TTL_DAYS:-7}"
       REVIEW_BACKFILL_INTERVAL: "${REVIEW_BACKFILL_INTERVAL:-60}"
       REVIEW_BACKFILL_SCREEN_PAUSE: "${REVIEW_BACKFILL_SCREEN_PAUSE:-1.0}"  # backfill 1차 거르기의 /llm 요청 사이 쉼(초), 0.3.26
+      REVIEW_MAX_UPLOAD_MB: "${REVIEW_MAX_UPLOAD_MB:-1100}"  # /tasks/review PDF 상한 (코드 기본 512, 12-30 1 GiB PDF)
     volumes:
       - ./data:/data
       # PDF 원본은 HDD (12-28, NVMe 여유 확보). HDD 가 안 붙은 채 뜨면 NVMe 에 빈 폴더를

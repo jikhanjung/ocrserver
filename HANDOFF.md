@@ -1,4 +1,9 @@
-# HANDOFF — 2026-12-28 (업로드 PDF HDD 로 · 임베딩 서비스 Qwen3-Embedding-4B · wrapper 0.3.32·작업자 0.3.28 로그인 정지 자동 해제 · 리부팅 뒤 review 가 NVMe 에 쓰인 일 · 원격 worker 0.2.0 GPU 양보 · 원격 OCR worker 이미지 이관 · wrapper 0.3.31 원격 OCR backend · 0.3.30 잘린 쪽 다시 읽기·출력 한도 18,000 · 0.3.29 OCR temperature 0 · 0.3.28 잃어버린 항목 바로 재큐 · 0.3.27 검토 뒤집힌 상자 · 0.3.26 백필 /llm 쉼·학명 추출 재사용 · 0.3.25 검토 학명 사전 신호 · 0.3.24 OCR 검토 /tasks/review · /figures → /tasks · wrapper 0.3.23 /llm 1,800초 · LLM 2×128K·이미지 · 0.3.22 도구 요청 제외 · 0.3.21 참고문헌 스키마 상·하한 · LLM → llama.cpp Qwen4-35B-A3B)
+# HANDOFF — 2026-12-30 (PDF 업로드 상한 1 GiB · 업로드 PDF HDD 로 · 임베딩 서비스 Qwen3-Embedding-4B · wrapper 0.3.32·작업자 0.3.28 로그인 정지 자동 해제 · 리부팅 뒤 review 가 NVMe 에 쓰인 일 · 원격 worker 0.2.0 GPU 양보 · 원격 OCR worker 이미지 이관 · wrapper 0.3.31 원격 OCR backend · 0.3.30 잘린 쪽 다시 읽기·출력 한도 18,000 · 0.3.29 OCR temperature 0 · 0.3.28 잃어버린 항목 바로 재큐 · 0.3.27 검토 뒤집힌 상자 · 0.3.26 백필 /llm 쉼·학명 추출 재사용 · 0.3.25 검토 학명 사전 신호 · 0.3.24 OCR 검토 /tasks/review · /figures → /tasks · wrapper 0.3.23 /llm 1,800초 · LLM 2×128K·이미지 · 0.3.22 도구 요청 제외 · 0.3.21 참고문헌 스키마 상·하한 · LLM → llama.cpp Qwen4-35B-A3B)
+
+> **🟢 12-30 PDF 업로드 상한 1 GiB (devlog 082)**
+> - **방금 한 작업**: nginx `/ocr`·`/pdfs`·`/tasks` 본문 상한 500m → 1100m, `/ocr` 대기 30 → 120초. compose wrapper 에 `REVIEW_MAX_UPLOAD_MB=1100`. PaperMeister 0.33.7 이 1 GiB PDF 를 받게 된 데 맞춤.
+> - **현재 상태**: nginx reload, wrapper 12-30 01:18 UTC 재생성(0.3.32 그대로). 실제 1 GiB 업로드는 아직 없음. paleoserver OCR worker 는 그쪽 리부팅 뒤 12-30 01:49 UTC 에 다시 붙었다.
+> - **곧 해야 할 작업**: 처음 들어오는 큰 PDF(500 MB 이상)의 `/ocr` 답 시간과 wrapper 메모리 보기.
 
 > **🟢 12-28 업로드 PDF 를 HDD 로 (devlog 081) · 12-25 임베딩 서비스 (devlog 080)**
 > - **방금 한 작업**: (1) `data/pdfs`(103 GB) → `/mnt/disk1/ocrserver/data_pdfs`. wrapper·llmwrapper 는 그 폴더를 `/data/pdfs` 로 따로 bind(`create_host_path: false`), 워커 유닛 `PDF_DIR` 변경(사용자 sudo). 원본 삭제 끝, 루트 디스크 여유 35 → 138 GB. (2) compose `embed`(profile embed, GPU 1, vLLM pooling, Qwen3-Embedding-4B, 1024차원) + nginx `/embed/`. 긴 입력 처리 중 엔진이 죽고 멈춰서 입력 2048 토큰 상한·chunked prefill 끔. healthcheck 를 실제 임베딩으로, 사용자 crontab `*/2` 의 `embed-watchdog.sh` 가 unhealthy 면 재시작.

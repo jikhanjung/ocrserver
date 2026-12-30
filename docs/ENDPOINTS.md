@@ -17,7 +17,7 @@
 | 접근 범위 | KOPRI 내부망에서만 접근 가능. 외부 인터넷·VPN 없이 외부에서는 접속 불가 |
 | 인증 | 없음. 내부망 신뢰 기반이므로 API 키/로그인 절차가 없다 |
 | 프로토콜 | HTTP (TLS 없음) |
-| 업로드 상한 | PDF 1개당 **500MB** (nginx `client_max_body_size`) |
+| 업로드 상한 | PDF 1개당 **1 GiB** (nginx `client_max_body_size 1100m`, 12-30) |
 | 식별자 | `client_id`(form) 또는 `X-Client-ID` 헤더 — **호출 주체별로 서로 다른 고정값**을 쓸 것. dedup 단위이자 GPU 슬롯 공평 분배 단위 (`WRAPPER_API.md` → 클라이언트 간 공평 분배) |
 
 ```bash
