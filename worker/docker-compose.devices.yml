@@ -1,0 +1,22 @@
+# Optional, Linux hosts with cgroup v2 + the systemd cgroup driver only (not Docker Desktop / WSL:
+# there is no /dev/nvidia0 there and compose would refuse to start). Turn it on in .env:
+#   COMPOSE_FILE=docker-compose.yml:docker-compose.devices.yml
+#
+# A container that gets its GPU only through deploy.resources has no NVIDIA devices in its
+# systemd scope's DeviceAllow. When systemd re-applies device rules (daemon-reload, e.g. in an
+# apt upgrade) the container loses the GPU: "Failed to initialize NVML: Unknown Error". It shows
+# when the model is stopped and started again (yield). Listing the device nodes puts them in
+# DeviceAllow (paleoserver 12-31). Since 0.2.2 the worker also restarts itself when nvidia-smi
+# keeps failing (NVSMI_FAIL_EXIT_S), so this file only avoids that restart.
+#
+# /dev/nvidia0 is the first GPU: with several GPUs use the one the reservation gives the
+# container (ls /dev/nvidia[0-9]*, nvidia-smi -L).
+# NVIDIA's host-wide alternative: sudo nvidia-ctk system create-dev-char-symlinks --create-all
+# (and its udev rule), see the NVIDIA Container Toolkit troubleshooting page.
+services:
+  model:
+    devices:
+      - /dev/nvidiactl:/dev/nvidiactl
+      - /dev/nvidia0:/dev/nvidia0
+      - /dev/nvidia-uvm:/dev/nvidia-uvm
+      - /dev/nvidia-uvm-tools:/dev/nvidia-uvm-tools

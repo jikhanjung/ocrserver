@@ -1,4 +1,9 @@
-# HANDOFF — 2026-12-30 (PDF 업로드 상한 1 GiB · 업로드 PDF HDD 로 · 임베딩 서비스 Qwen3-Embedding-4B · wrapper 0.3.32·작업자 0.3.28 로그인 정지 자동 해제 · 리부팅 뒤 review 가 NVMe 에 쓰인 일 · 원격 worker 0.2.0 GPU 양보 · 원격 OCR worker 이미지 이관 · wrapper 0.3.31 원격 OCR backend · 0.3.30 잘린 쪽 다시 읽기·출력 한도 18,000 · 0.3.29 OCR temperature 0 · 0.3.28 잃어버린 항목 바로 재큐 · 0.3.27 검토 뒤집힌 상자 · 0.3.26 백필 /llm 쉼·학명 추출 재사용 · 0.3.25 검토 학명 사전 신호 · 0.3.24 OCR 검토 /tasks/review · /figures → /tasks · wrapper 0.3.23 /llm 1,800초 · LLM 2×128K·이미지 · 0.3.22 도구 요청 제외 · 0.3.21 참고문헌 스키마 상·하한 · LLM → llama.cpp Qwen4-35B-A3B)
+# HANDOFF — 2026-12-31 (원격 worker 0.2.2 GPU 접근 끊김 자가 복구 · PDF 업로드 상한 1 GiB · 업로드 PDF HDD 로 · 임베딩 서비스 Qwen3-Embedding-4B · wrapper 0.3.32·작업자 0.3.28 로그인 정지 자동 해제 · 리부팅 뒤 review 가 NVMe 에 쓰인 일 · 원격 worker 0.2.0 GPU 양보 · 원격 OCR worker 이미지 이관 · wrapper 0.3.31 원격 OCR backend · 0.3.30 잘린 쪽 다시 읽기·출력 한도 18,000 · 0.3.29 OCR temperature 0 · 0.3.28 잃어버린 항목 바로 재큐 · 0.3.27 검토 뒤집힌 상자 · 0.3.26 백필 /llm 쉼·학명 추출 재사용 · 0.3.25 검토 학명 사전 신호 · 0.3.24 OCR 검토 /tasks/review · /figures → /tasks · wrapper 0.3.23 /llm 1,800초 · LLM 2×128K·이미지 · 0.3.22 도구 요청 제외 · 0.3.21 참고문헌 스키마 상·하한 · LLM → llama.cpp Qwen4-35B-A3B)
+
+> **🟢 12-31 원격 OCR worker 0.2.2 (devlog 083)**
+> - **방금 한 작업**: paleoserver worker 가 양보 뒤 GPU 접근을 잃어(NVML Unknown Error, cgroup v2 + systemd) 8시간 못 올라온 일. `entrypoint.sh` 가 nvidia-smi 실패를 그대로 로그에 남기고, 60초(`NVSMI_FAIL_EXIT_S`) 계속 실패하면 끝나 restart policy 로 새로 뜬다. 선택 파일 `worker/docker-compose.devices.yml`(장치 직접 전달, 리눅스만).
+> - **현재 상태**: 소스만 push. 이미지 빌드·push 는 paleoserver 쪽. paleoserver 는 compose 에 장치 네 개를 직접 넣어 0.2.1 로 도는 중(12-31 07:36 KST).
+> - **곧 해야 할 작업**: 0.2.2 이미지 digest 확인. 이 서버도 12-30 apt upgrade 로 NVIDIA 595.112.07 → .13 이 설치돼 모듈과 라이브러리가 어긋나 있다(호스트 `nvidia-smi` 실패). 리부팅 전엔 GPU 컨테이너를 다시 띄우지 말 것.
 
 > **🟢 12-30 PDF 업로드 상한 1 GiB (devlog 082)**
 > - **방금 한 작업**: nginx `/ocr`·`/pdfs`·`/tasks` 본문 상한 500m → 1100m, `/ocr` 대기 30 → 120초. compose wrapper 에 `REVIEW_MAX_UPLOAD_MB=1100`. PaperMeister 0.33.7 이 1 GiB PDF 를 받게 된 데 맞춤.

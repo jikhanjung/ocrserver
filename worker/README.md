@@ -49,7 +49,7 @@ M=/data/chandra-ocr-worker/models
 sudo mkdir -p $R $M && sudo chown 1000:1000 $M          # 컨테이너가 uid 1000 으로 모델을 쓴다
 sudo chown $USER $R
 mkdir $R/signal                                         # 양보 신호 폴더. 미리 만들어야 한다(없으면 docker 가 root 소유로 만든다)
-cp ocrserver/worker/docker-compose.yml ocrserver/worker/gate.conf.template $R/
+cp ocrserver/worker/docker-compose.yml ocrserver/worker/docker-compose.devices.yml ocrserver/worker/gate.conf.template $R/
 ```
 
 ### 2. API 키 (워커 기계)
@@ -75,6 +75,7 @@ MODELS_DIR=/data/chandra-ocr-worker/models
 # UP_AFTER_S=300             # 양보한 뒤 GPU 가 이만큼 비어 있어야 다시 올라온다
 # OTHERS_MIB=1024            # GPU 사용량이 우리 모델만 있을 때보다 이만큼 늘면 양보
 # WORKER_TAG=0.1.0
+# COMPOSE_FILE=docker-compose.yml:docker-compose.devices.yml   # 리눅스 호스트만 (아래 "GPU 접근이 끊길 때")
 ```
 
 HTTPS 를 다시 서명하는 망이 아니면 CA 관련 설정은 그대로 두어도 된다. RHEL 계열은 compose 의 `/etc/ssl/certs/ca-certificates.crt` 를 `/etc/pki/tls/certs/ca-bundle.crt` 로 바꾼다.
@@ -159,6 +160,14 @@ rm -f $SIG/yield                             # 실패해도 지우도록 trap �
 ```
 
 `yield` 를 만드는 계정이 `signal/` 에 쓸 수 있어야 한다. 컨테이너는 이 폴더를 읽기만 한다.
+
+### GPU 접근이 끊길 때 (0.2.2~)
+
+cgroup v2 + systemd cgroup driver 호스트에서 `deploy.resources` 로만 GPU 를 받은 컨테이너는, systemd 가 장치 규칙을 다시 적용하면(apt upgrade 중 `daemon-reload` 등) GPU 접근을 잃는다. 컨테이너 안 `nvidia-smi` 가 `Failed to initialize NVML: Unknown Error` 를 낸다. 모델이 떠 있는 동안은 드러나지 않고, 양보 뒤 다시 올릴 때 나타난다(paleoserver 12-30, 8시간 동안 못 올라옴).
+
+- 0.2.2 부터 워커는 `nvidia-smi` 실패를 그대로 로그에 남기고(전에는 "0 MiB free" 로 보였다), `NVSMI_FAIL_EXIT_S`(60초) 동안 계속 실패하면 스스로 끝난다. compose 의 `restart: unless-stopped` 가 새로 띄우면 장치 접근이 돌아온다. `docker run` 으로 띄울 때는 `--restart unless-stopped` 를 준다.
+- 재시작조차 없게 하려면, 리눅스 호스트에서 `.env` 에 `COMPOSE_FILE=docker-compose.yml:docker-compose.devices.yml` 를 넣는다. 장치 파일을 직접 넘겨 systemd 의 허용 목록(DeviceAllow)에 들어가게 한다. GPU 가 여럿이면 파일 안의 `/dev/nvidia0` 번호를 맞춘다. Docker Desktop·WSL 에는 이 장치 파일이 없으니 쓰지 않는다.
+- 호스트 전체에 거는 NVIDIA 의 방법: `sudo nvidia-ctk system create-dev-char-symlinks --create-all` 과 그 udev 규칙(NVIDIA Container Toolkit 문제 해결 문서).
 
 ## 시험한 것·아직 안 한 것
 

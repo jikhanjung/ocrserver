@@ -30,6 +30,10 @@
 # UP_AFTER_S      after stopping, or not being able to start, start only when the GPU has been free this long
 #                 (default 300): no yield file, enough free memory, power limit ok.
 # CHECK_S         how often to look (default 2)
+# NVSMI_FAIL_EXIT_S  when nvidia-smi keeps failing this long, exit so that Docker's restart policy
+#                 starts the container again (default 60; 0: never). On cgroup v2 + the systemd
+#                 driver a container can lose its GPU device access when systemd re-applies device
+#                 rules ("Failed to initialize NVML: Unknown Error"); a restart gives it back (0.2.2).
 set -eu
 
 REPO=prithivMLmods/chandra-ocr-2-GGUF
@@ -41,16 +45,25 @@ OTHERS_MIB=${OTHERS_MIB:-1024}
 POWER_MAX_W=${POWER_MAX_W:-}
 UP_AFTER_S=${UP_AFTER_S:-300}
 CHECK_S=${CHECK_S:-2}
+NVSMI_FAIL_EXIT_S=${NVSMI_FAIL_EXIT_S:-60}
 say() { echo "chandra-worker: $*" >&2; }
-die() { say "$*"; exit "${2:-1}"; }
+die() { say "$1"; exit "${2:-1}"; }
 
 field() { awk -v n="$1" -v c="$2" '$1 == n { print $c }' "$LIST"; }
 
-# free and used MiB, the power limit in whole watts, the name: "free used power name"
+# free and used MiB, the power limit in whole watts, the name: "free used power name".
+# When nvidia-smi fails it prints its first line of output instead and returns 1: before 0.2.2
+# an NVML error turned into "0 MiB free" and looked like a full GPU.
 gpu() {
-    nvidia-smi --query-gpu=memory.free,memory.used,power.limit,name,memory.total \
-        --format=csv,noheader,nounits -i 0 2>/dev/null | head -1 |
-        awk -F', *' '{ printf "%d %d %d %s, %d MiB\n", $1, $2, $3, $4, $5 }'
+    out=$(nvidia-smi --query-gpu=memory.free,memory.used,power.limit,name,memory.total \
+        --format=csv,noheader,nounits -i 0 2>&1) && rc=0 || rc=$?
+    line=$(printf '%s\n' "$out" | head -1)
+    case $line in
+        [0-9]*) [ "$rc" = 0 ] && { printf '%s\n' "$line" |
+                    awk -F', *' '{ printf "%d %d %d %s, %d MiB\n", $1, $2, $3, $4, $5 }'; return 0; } ;;
+    esac
+    echo "nvidia-smi failed (exit $rc): ${line:-no output}"
+    return 1
 }
 
 need_mib() {   # free memory a model needs to start
@@ -95,8 +108,7 @@ fetch() {
     fetch_one chandra-ocr-2.mmproj-f16.gguf
 }
 
-g=$(gpu) || true
-[ -n "$g" ] || die "no NVIDIA GPU answers (nvidia-smi). Start with --gpus / the nvidia runtime, or set CHANDRA_QUANT." 69
+g=$(gpu) || die "no NVIDIA GPU answers — $g. Start with --gpus / the nvidia runtime." 69
 pick "${g%% *}" > /dev/null   # a wrong CHANDRA_QUANT stops here
 case "${1:-}" in
     which|fetch)
@@ -120,6 +132,7 @@ free_since="" # since when the GPU has been free for us
 stopped=0     # we have stopped, or could not start, at least once: wait UP_AFTER_S before starting
               # (a GPU that just became free may be between two jobs of another program)
 why=""        # why we are not serving (logged when it changes)
+fail_since="" # since when nvidia-smi has been failing
 
 running() {
     [ -n "$pid" ] || return 1
@@ -151,10 +164,20 @@ blocked() {   # $1 free MiB, $2 power W; prints why we may not start, or nothing
 }
 
 while :; do
-    g=$(gpu) || g=""
-    if [ -z "$g" ]; then
-        [ -n "$pid" ] && stop "nvidia-smi does not answer"
+    if ! g=$(gpu); then
+        now=$(date +%s)
+        [ "$g" = "$why" ] || say "$g"
+        why=$g
+        [ -n "$fail_since" ] || fail_since=$now
+        [ -n "$pid" ] && stop "$g"
+        if [ "$NVSMI_FAIL_EXIT_S" -gt 0 ] && [ $((now - fail_since)) -ge "$NVSMI_FAIL_EXIT_S" ]; then
+            die "nvidia-smi has failed for $((now - fail_since)) s: exiting so that the restart policy starts a fresh container (it gets its GPU devices again)" 70
+        fi
         sleep "$CHECK_S"; continue
+    fi
+    if [ -n "$fail_since" ]; then
+        say "nvidia-smi answers again after $(( $(date +%s) - fail_since )) s"
+        fail_since=""; why=""
     fi
     free=$(echo "$g" | cut -d' ' -f1); used=$(echo "$g" | cut -d' ' -f2)
     power=$(echo "$g" | cut -d' ' -f3); name=$(echo "$g" | cut -d' ' -f4-)
