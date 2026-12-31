@@ -11,7 +11,9 @@
 #                 auto: free GPU memory >= 12 GiB → F16 (the original precision),
 #                 >= 7 GiB → Q8_0 (8-bit, compared in devlog 076: as good as the
 #                 original on its pages); less → wait until there is. Q6_K only when asked: untested.
-# CTX             context: image + prompt + answer (default 18000)
+# CTX             context per page: image + prompt + answer (default 18000)
+# PARALLEL        pages read at once (default 1). Each more needs about 620 MiB (measured with
+#                 CTX 18000, 12-31); the wrapper's "slots" for this worker must say the same (0.2.3)
 # API key         /run/secrets/api_key, or API_KEY_FILE, or LLAMA_API_KEY — required
 # CURL_CA_BUNDLE  CA file for the fetch, where the network re-signs HTTPS (mount the
 #                 host's bundle; the files are checked by sha256 all the same)
@@ -46,6 +48,8 @@ POWER_MAX_W=${POWER_MAX_W:-}
 UP_AFTER_S=${UP_AFTER_S:-300}
 CHECK_S=${CHECK_S:-2}
 NVSMI_FAIL_EXIT_S=${NVSMI_FAIL_EXIT_S:-60}
+PARALLEL=${PARALLEL:-1}
+case $PARALLEL in ''|*[!0-9]*|0) echo "chandra-worker: PARALLEL=$PARALLEL is not a whole number >= 1" >&2; exit 64 ;; esac
 say() { echo "chandra-worker: $*" >&2; }
 die() { say "$1"; exit "${2:-1}"; }
 
@@ -66,8 +70,9 @@ gpu() {
     return 1
 }
 
-need_mib() {   # free memory a model needs to start
-    case $1 in F16) echo 12288 ;; Q8_0) echo 7168 ;; *) echo 6144 ;; esac
+need_mib() {   # free memory a model needs to start (+640 for each page slot past the first)
+    case $1 in F16) b=12288 ;; Q8_0) b=7168 ;; *) b=6144 ;; esac
+    echo $((b + 640 * (PARALLEL - 1)))
 }
 
 pick() {   # $1: free MiB (auto only)
@@ -76,8 +81,8 @@ pick() {   # $1: free MiB (auto only)
         [ -n "$(field "chandra-ocr-2.$q.gguf" 2)" ] || die "CHANDRA_QUANT=$q is not one of: F16 Q8_0 Q6_K auto" 64
         echo "$q"; return
     fi
-    if [ "$1" -ge 12288 ]; then echo F16
-    elif [ "$1" -ge 7168 ]; then echo Q8_0
+    if [ "$1" -ge "$(need_mib F16)" ]; then echo F16
+    elif [ "$1" -ge "$(need_mib Q8_0)" ]; then echo Q8_0
     else echo ""
     fi
 }
@@ -113,7 +118,7 @@ pick "${g%% *}" > /dev/null   # a wrong CHANDRA_QUANT stops here
 case "${1:-}" in
     which|fetch)
         free=${g%% *}; q=$(pick "$free")
-        [ -n "$q" ] || die "GPU 0 has $free MiB free; Q8_0 needs about 7 GiB. Set CHANDRA_QUANT=Q6_K to try a smaller one (untested)." 69
+        [ -n "$q" ] || die "GPU 0 has $free MiB free; Q8_0 needs $(need_mib Q8_0) MiB. Set CHANDRA_QUANT=Q6_K to try a smaller one (untested)." 69
         say "GPU 0: $(echo "$g" | cut -d' ' -f4-), $free MiB free → $q"
         [ "$1" = which ] && { echo "$q"; exit 0; }
         fetch "$q"; exit 0 ;;
@@ -158,7 +163,7 @@ blocked() {   # $1 free MiB, $2 power W; prints why we may not start, or nothing
         echo "GPU power limit ${2} W is above POWER_MAX_W=${POWER_MAX_W} W (set it on the host: nvidia-smi -pl)"; return
     fi
     qq=${q:-$(pick "$1")}
-    [ -n "$qq" ] || { echo "GPU 0 has $1 MiB free; Q8_0 needs 7168 (another program is using it?)"; return; }
+    [ -n "$qq" ] || { echo "GPU 0 has $1 MiB free; Q8_0 needs $(need_mib Q8_0) (another program is using it?)"; return; }
     [ "$1" -ge "$(need_mib "$qq")" ] || echo "GPU 0 has $1 MiB free; $qq needs $(need_mib "$qq")"
     return 0
 }
@@ -227,7 +232,7 @@ while :; do
     say "starting chandra-ocr-2-$q"
     /app/llama-server --model "$MODELS/chandra-ocr-2.$q.gguf" --mmproj "$MODELS/chandra-ocr-2.mmproj-f16.gguf" \
         --alias "chandra-ocr-2-$q" --host 0.0.0.0 --port 8080 \
-        --n-gpu-layers 99 --fit off --ctx-size "${CTX:-18000}" --parallel 1 --cache-ram 0 \
+        --n-gpu-layers 99 --fit off --ctx-size "$((${CTX:-18000} * PARALLEL))" --parallel "$PARALLEL" --cache-ram 0 \
         --reasoning-format none --reasoning-budget 0 \
         --no-webui --no-slots --offline ${key:+--api-key-file "$key"} "$@" &
     pid=$!

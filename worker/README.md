@@ -70,6 +70,7 @@ PORT=8190
 ALLOW=<ocrserver 운영 서버의 주소>  # 이 주소만 들어온다. 이 기계에서 본 주소(NAT 뒤라면 바깥 주소)
 MODELS_DIR=/data/chandra-ocr-worker/models
 # CHANDRA_QUANT=Q8_0         # 자동 선택 대신 고정할 때 (auto | F16 | Q8_0 | Q6_K)
+# PARALLEL=2                 # 동시에 읽는 쪽 수 (0.2.3~, 기본 1). 하나 늘 때마다 약 620 MiB. ocrserver 쪽 slots 도 같게
 # POWER_MAX_W=150            # GPU 전력 한도가 이보다 높으면 모델을 올리지 않는다(재부팅으로 -pl 이 풀린 경우)
 # SIGNAL_DIR=./signal        # 양보 신호 폴더 (아래)
 # UP_AFTER_S=300             # 양보한 뒤 GPU 가 이만큼 비어 있어야 다시 올라온다
@@ -116,7 +117,7 @@ OCR_REMOTE_BACKENDS='[{"name":"gpu2","url":"http://<워커 주소>:8190","key":"
 | `key` | 2 단계의 키 |
 | `model` | 요청에 보내는 모델 이름. 4 단계 `/v1/models` 가 말한 것 |
 | `label` | 쪽마다 저장되는 `model` 값, 상태 화면 표시 |
-| `slots` | 동시에 보낼 쪽 수. 워커가 `--parallel 1` 이므로 1 |
+| `slots` | 동시에 보낼 쪽 수. 워커 `.env` 의 `PARALLEL` 과 같게(기본 1). 워커를 먼저 바꾸고 이 값을 올린다 |
 
 ```bash
 cd /srv/ocrserver && docker compose up -d --no-deps wrapper
@@ -177,4 +178,5 @@ cgroup v2 + systemd cgroup driver 호스트에서 `deploy.resources` 로만 GPU 
 - 첫 기계의 GPU 가 전부하 약 2시간 뒤 버스에서 떨어진 적이 있다(Xid 79, 12-17). 원인은 모른다. 새 기계는 처음엔 전력 제한을 낮춰(`nvidia-smi -pl`) 돌리고 `POWER_MAX_W` 를 건다.
 - RHEL 계열은 CA 묶음이 `/etc/pki/tls/certs/ca-bundle.crt` 다(compose 는 Debian/Ubuntu 경로).
 - 컨테이너는 uid 1000 으로 돈다: `api_key` 와 모델 폴더를 uid 1000 이 읽을 수 있어야 한다.
-- Windows Docker Desktop 은 시험하지 않았다.
+- **한 번에 여러 쪽 (12-31, 0.2.3)**: `PARALLEL` 로 llama.cpp 의 슬롯을 늘린다. 쪽마다 문맥 18,000 이 따로 잡힌다(`--ctx-size` = CTX × PARALLEL). RTX 8000 에서 F16 기준 GPU 메모리는 1 슬롯 9,796 / 2 슬롯 10,414 / 3 슬롯 11,032 MiB: 하나에 약 620 MiB. 그래서 필요한 남은 메모리(위 표의 12 / 7 GiB)에 슬롯 하나마다 640 MiB 를 더한다. 쪽당 속도가 얼마나 느는지는 아직 재지 않았다. 0.2.2 에서는 compose 에 `command: ["--ctx-size", "36000", "--parallel", "2"]` 를 주면 같다(뒤에 준 값이 이긴다, 확인함).
+- Windows WSL 에서 돌린 기록: [RTX5070TI_WINDOWS.md](RTX5070TI_WINDOWS.md). Docker Desktop 은 시험하지 않았다.
