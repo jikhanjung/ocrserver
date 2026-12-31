@@ -2,8 +2,8 @@
 
 > **🟢 12-31 원격 OCR worker 0.2.2 (devlog 083)**
 > - **방금 한 작업**: paleoserver worker 가 양보 뒤 GPU 접근을 잃어(NVML Unknown Error, cgroup v2 + systemd) 8시간 못 올라온 일. `entrypoint.sh` 가 nvidia-smi 실패를 그대로 로그에 남기고, 60초(`NVSMI_FAIL_EXIT_S`) 계속 실패하면 끝나 restart policy 로 새로 뜬다. 선택 파일 `worker/docker-compose.devices.yml`(장치 직접 전달, 리눅스만).
-> - **현재 상태**: 소스만 push. 이미지 빌드·push 는 paleoserver 쪽. paleoserver 는 compose 에 장치 네 개를 직접 넣어 0.2.1 로 도는 중(12-31 07:36 KST).
-> - **곧 해야 할 작업**: 0.2.2 이미지 digest 확인. 이 서버도 12-30 apt upgrade 로 NVIDIA 595.112.07 → .13 이 설치돼 모듈과 라이브러리가 어긋나 있다(호스트 `nvidia-smi` 실패). 리부팅 전엔 GPU 컨테이너를 다시 띄우지 말 것.
+> - **현재 상태**: 이미지 `koprifossillab/chandra-ocr-worker:0.2.2` = `latest`, paleoserver 쪽이 f34899a 에서 빌드·push (digest `d63bc509…`, Hub 에서 확인). paleoserver 는 12-31 10:13 KST 부터 0.2.2 + `docker-compose.devices.yml`(COMPOSE_FILE) 로 돈다. 이 서버는 12-31 00:58 UTC 리부팅으로 NVIDIA 595.112.13 적용, 모두 정상.
+> - **곧 해야 할 작업**: 실제 양보 뒤 돌아오는 것과 실제 GPU 에서의 종료 70 자가 재시작은 아직 못 봤다.
 
 > **🟢 12-30 PDF 업로드 상한 1 GiB (devlog 082)**
 > - **방금 한 작업**: nginx `/ocr`·`/pdfs`·`/tasks` 본문 상한 500m → 1100m, `/ocr` 대기 30 → 120초. compose wrapper 에 `REVIEW_MAX_UPLOAD_MB=1100`. PaperMeister 0.33.7 이 1 GiB PDF 를 받게 된 데 맞춤.
