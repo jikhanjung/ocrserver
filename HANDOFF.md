@@ -1,4 +1,14 @@
-# HANDOFF — 2026-12-31 (원격 worker 0.2.2 GPU 접근 끊김 자가 복구 · PDF 업로드 상한 1 GiB · 업로드 PDF HDD 로 · 임베딩 서비스 Qwen3-Embedding-4B · wrapper 0.3.32·작업자 0.3.28 로그인 정지 자동 해제 · 리부팅 뒤 review 가 NVMe 에 쓰인 일 · 원격 worker 0.2.0 GPU 양보 · 원격 OCR worker 이미지 이관 · wrapper 0.3.31 원격 OCR backend · 0.3.30 잘린 쪽 다시 읽기·출력 한도 18,000 · 0.3.29 OCR temperature 0 · 0.3.28 잃어버린 항목 바로 재큐 · 0.3.27 검토 뒤집힌 상자 · 0.3.26 백필 /llm 쉼·학명 추출 재사용 · 0.3.25 검토 학명 사전 신호 · 0.3.24 OCR 검토 /tasks/review · /figures → /tasks · wrapper 0.3.23 /llm 1,800초 · LLM 2×128K·이미지 · 0.3.22 도구 요청 제외 · 0.3.21 참고문헌 스키마 상·하한 · LLM → llama.cpp Qwen4-35B-A3B)
+# HANDOFF — 2027-01-01 (codex chatgpt.com 주소 막힘 · RTX 5070 Ti 워커 등록 · worker 0.2.3 PARALLEL · 원격 worker 0.2.2 GPU 접근 끊김 자가 복구 · PDF 업로드 상한 1 GiB · 업로드 PDF HDD 로 · 임베딩 서비스 Qwen3-Embedding-4B · wrapper 0.3.32·작업자 0.3.28 로그인 정지 자동 해제 · 리부팅 뒤 review 가 NVMe 에 쓰인 일 · 원격 worker 0.2.0 GPU 양보 · 원격 OCR worker 이미지 이관 · wrapper 0.3.31 원격 OCR backend · 0.3.30 잘린 쪽 다시 읽기·출력 한도 18,000 · 0.3.29 OCR temperature 0 · 0.3.28 잃어버린 항목 바로 재큐 · 0.3.27 검토 뒤집힌 상자 · 0.3.26 백필 /llm 쉼·학명 추출 재사용 · 0.3.25 검토 학명 사전 신호 · 0.3.24 OCR 검토 /tasks/review · /figures → /tasks · wrapper 0.3.23 /llm 1,800초 · LLM 2×128K·이미지 · 0.3.22 도구 요청 제외 · 0.3.21 참고문헌 스키마 상·하한 · LLM → llama.cpp Qwen4-35B-A3B)
+
+> **🟢 01-01 codex 도판 작업 전부 실패 → hosts 고정 주소 변경 (devlog 085)**
+> - **방금 한 작업**: 12-31 08:13 UTC 부터 codex 가 모두 `workspace routing discovery timed out`. 이 서버에서 chatgpt.com 의 두 IPv4 주소로 TCP 가 안 열림(이웃 Cloudflare 주소·api.openai.com 은 됨). `/etc/hosts` 의 chatgpt.com 고정을 사용자가 104.18.32.47 → 104.18.33.47 로 바꿈(01-01 11:40 UTC).
+> - **현재 상태**: codex 정상, 도판 작업 성공 확인, 작업자 재시작 없음. PaperMeister 에 알림(실패 작업은 그쪽이 다시 냄).
+> - **곧 해야 할 작업**: 같은 오류가 다시 나면 devlog 085 의 순서로 주소 확인. 막은 곳이 기관 방화벽인지 확인.
+
+> **🟢 12-31 RTX 5070 Ti 워커 (Windows WSL2) 등록 · worker 0.2.3 `PARALLEL` (devlog 084)**
+> - **방금 한 작업**: 연구실 PC 의 5070 Ti 워커를 `OCR_REMOTE_BACKENDS` 에 `rtx5070ti`(slots 1)로 등록, wrapper 03:20 UTC 재생성(0.3.32 그대로). 첫 3분 쪽당 8.7초. 슬롯당 메모리 약 620 MiB 를 재고 worker 0.2.3 에 `PARALLEL` 추가. 기록 `worker/RTX5070TI_WINDOWS.md`.
+> - **현재 상태**: 이미지 `koprifossillab/chandra-ocr-worker:0.2.3` = `latest`, paleoserver 쪽이 a922646 에서 빌드·push (digest `c41d07f9…`, Hub 에서 확인). paleoserver 는 0.2.2·1 슬롯 그대로(8 GB 라 2 슬롯 안 들어감). 5070 Ti 는 아직 0.2.2·1 슬롯.
+> - **곧 해야 할 작업**: 5070 Ti 를 `PARALLEL=2` 로 올린 뒤 운영 `.env` 의 slots 2, 한 시간 뒤 시간당 쪽 수 비교(늘면 3 시도). 그 PC 의 전력 제한(220 W, 부팅 시 작업)·`POWER_MAX_W`, 문서의 ❓(네트워크 방식·스크립트·배포판·Docker) 채우기.
 
 > **🟢 12-31 원격 OCR worker 0.2.2 (devlog 083)**
 > - **방금 한 작업**: paleoserver worker 가 양보 뒤 GPU 접근을 잃어(NVML Unknown Error, cgroup v2 + systemd) 8시간 못 올라온 일. `entrypoint.sh` 가 nvidia-smi 실패를 그대로 로그에 남기고, 60초(`NVSMI_FAIL_EXIT_S`) 계속 실패하면 끝나 restart policy 로 새로 뜬다. 선택 파일 `worker/docker-compose.devices.yml`(장치 직접 전달, 리눅스만).
